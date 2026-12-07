@@ -1,0 +1,2054 @@
+#define IMGUI_DEFINE_MATH_OPERATORS
+#include "editor_ui.h"
+
+#include "beats_plugin.h"
+#include "editor_platform.h"
+#include "embedded_files.h"
+#include "fx.h"
+#include "params.h"
+#include "plugin_info.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cfloat>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace scbeats
+{
+
+namespace
+{
+constexpr float kPi = 3.14159265358979f;
+
+// the site's pads page (apps/web/src/pages/pads.astro)
+constexpr uint32_t kChassisTop = 0x2c2e32, kChassisBottom = 0x18191b;
+constexpr uint32_t kWellColor = 0x141516;
+constexpr uint32_t kEngraveColor = 0x8d939a;
+constexpr uint32_t kTextColor = 0xe4e7ea;
+constexpr uint32_t kDimColor = 0x6c727a;
+constexpr uint32_t kLcdText = 0x9fdcff, kLcdTop = 0x0d1a23, kLcdBottom = 0x08121a;
+constexpr uint32_t kAccent = 0x7cc4ff;
+constexpr uint32_t kPadTop = 0x3b3e43, kPadBottom = 0x2b2d31;
+constexpr uint32_t kPadLoadedTop = 0x3e4955, kPadLoadedBottom = 0x2e3742;
+constexpr uint32_t kLocalColor = 0xc7a6ff;
+constexpr uint32_t kRedColor = 0xff7a7a;
+constexpr uint32_t kWarnColor = 0xffc46b;
+constexpr uint32_t kButtonTop = 0x3a3d42, kButtonBottom = 0x26282c;
+
+ImU32 Col(uint32_t rgb, float a = 1.0f)
+{
+    return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, int(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f));
+}
+
+ImVec4 Col4(uint32_t rgb, float a = 1.0f) { return ImGui::ColorConvertU32ToFloat4(Col(rgb, a)); }
+
+uint32_t Mix(uint32_t a, uint32_t b, float t)
+{
+    auto ch = [&](int s) {
+        const float x = float((a >> s) & 0xFF), y = float((b >> s) & 0xFF);
+        return uint32_t(std::lround(x + (y - x) * t)) << s;
+    };
+    return ch(16) | ch(8) | ch(0);
+}
+
+/// A rounded rectangle with a vertical gradient.
+void GradRect(ImDrawList* dl, ImVec2 a, ImVec2 b, uint32_t top, uint32_t bottom, float rounding, float alpha = 1.0f)
+{
+    const int v0 = dl->VtxBuffer.Size;
+    dl->AddRectFilled(a, b, IM_COL32_WHITE, rounding);
+    const int v1 = dl->VtxBuffer.Size;
+    ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, v0, v1, ImVec2(a.x, a.y), ImVec2(a.x, b.y), Col(top, alpha), Col(bottom, alpha));
+}
+
+std::string Fmt(const char* f, double v)
+{
+    char b[64];
+    std::snprintf(b, sizeof b, f, v);
+    return b;
+}
+
+std::string Duration(int64_t ms)
+{
+    if (ms <= 0) return {};
+    if (ms < 10000) return Fmt("%.1f s", double(ms) / 1000.0);
+    char b[32];
+    std::snprintf(b, sizeof b, "%d:%02d", int(ms / 60000), int((ms / 1000) % 60));
+    return b;
+}
+
+const char* const kModeNames[] = {"One shot", "Mono", "Gate", "Loop"};
+const char* const kSyncNames[] = {"Off", "Pitch", "Slice", "Stretch"};
+const char* const kFxNames[] = {"Off", "Distort", "Crush", "Flanger"};
+const char* const kBankNames[] = {"A", "B", "C", "D"};
+const char* const kSlotTitles[] = {"BANK A", "BANK B", "BANK C", "BANK D", "MASTER"};
+
+// pad knob mappings (0..1 <-> the pad's field)
+float GainToNorm(float db) { return (db + 60.0f) / 72.0f; }
+float NormToGain(float n) { return std::round((n * 72.0f - 60.0f) * 10.0f) / 10.0f; }
+float PanToNorm(float p) { return (p + 1.0f) * 0.5f; }
+float NormToPan(float n) { return std::round((n * 2.0f - 1.0f) * 100.0f) / 100.0f; }
+float TuneToNorm(float t) { return (t + 48.0f) / 96.0f; }
+float NormToTune(float n) { return std::round((n * 96.0f - 48.0f) * 10.0f) / 10.0f; }
+float Same(float v) { return v; }
+float TimeToNorm(float s) { return std::cbrt(std::clamp(s, 0.0f, 10.0f) / 10.0f); }
+float NormToTime(float n) { return std::round(10.0f * n * n * n * 1000.0f) / 1000.0f; }
+
+std::string TimeText(float s) { return s < 1.0f ? Fmt("%.0f ms", s * 1000.0) : Fmt("%.2f s", s); }
+
+bool EndsWith(std::string s, const char* tail)
+{
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    const size_t n = std::strlen(tail);
+    return s.size() >= n && s.compare(s.size() - n, n, tail) == 0;
+}
+
+/// The keys that play this bank's pads, laid out like the pads: bottom row first.
+const ImGuiKey kPadKeys[kPadsPerBank] = {ImGuiKey_Z, ImGuiKey_X, ImGuiKey_C, ImGuiKey_V, ImGuiKey_A, ImGuiKey_S, ImGuiKey_D, ImGuiKey_F,
+                                         ImGuiKey_Q, ImGuiKey_W, ImGuiKey_E, ImGuiKey_R, ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4};
+const char* const kPadKeyNames = "ZXCVASDFQWER1234";
+} // namespace
+
+#define PX(v) ((v) * m_scale)
+
+EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), m_native(nativeWindow)
+{
+    for (int i = 0; i < kPads; ++i) m_seenHits[size_t(i)] = plugin.GetEngine().Hits(i);
+    for (auto& f : m_flash) f = -10;
+    // development aid: SCBEATS_EDITOR_VIEW=fx opens on the effects (screenshots)
+    if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "fx") == 0) m_view = View::Fx;
+}
+
+// =====================================================================================
+// fonts, style
+// =====================================================================================
+
+void EditorUi::SetupFontsAndStyle(float scale)
+{
+    m_scale = scale;
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+    ImFontConfig cfg;
+    cfg.FontDataOwnedByAtlas = false;
+    auto addFont = [&](EmbeddedFile file, float px) -> ImFont* {
+        ImFont* f = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(file.data), int(file.size), px * scale, &cfg,
+                                                   io.Fonts->GetGlyphRangesCyrillic());
+        if (!f)
+        {
+            ImFontConfig def;
+            def.SizePixels = px * scale;
+            f = io.Fonts->AddFontDefault(&def);
+        }
+        return f;
+    };
+    m_fontRegular = addFont(embedded::FontRegular(), 15.0f);
+    m_fontSmall = addFont(embedded::FontRegular(), 13.0f);
+    m_fontTitle = addFont(embedded::FontMedium(), 21.0f);
+    m_fontLabel = addFont(embedded::FontSemiBold(), 11.5f);
+    m_fontLcd = addFont(embedded::FontMedium(), 17.0f);
+    io.FontDefault = m_fontRegular;
+    io.Fonts->Build();
+
+    ImGuiStyle& st = ImGui::GetStyle();
+    st = ImGuiStyle();
+    st.WindowRounding = 6;
+    st.PopupRounding = 6;
+    st.FrameRounding = 5;
+    st.GrabRounding = 4;
+    st.ScrollbarRounding = 4;
+    st.WindowBorderSize = 1;
+    st.PopupBorderSize = 1;
+    st.FrameBorderSize = 1;
+    st.FramePadding = ImVec2(8, 5);
+    st.ItemSpacing = ImVec2(8, 6);
+    st.WindowPadding = ImVec2(10, 10);
+    st.ScrollbarSize = 10;
+    ImVec4* c = st.Colors;
+    c[ImGuiCol_Text] = Col4(kTextColor);
+    c[ImGuiCol_TextDisabled] = Col4(kDimColor);
+    c[ImGuiCol_WindowBg] = Col4(0x1d1f22);
+    c[ImGuiCol_ChildBg] = Col4(0, 0);
+    c[ImGuiCol_PopupBg] = Col4(0x1d1f22, 0.98f);
+    c[ImGuiCol_Border] = Col4(0x0b0c0d);
+    c[ImGuiCol_FrameBg] = Col4(kWellColor);
+    c[ImGuiCol_FrameBgHovered] = Col4(0x1a1c1e);
+    c[ImGuiCol_FrameBgActive] = Col4(0x1a1c1e);
+    c[ImGuiCol_Button] = Col4(0x34373c);
+    c[ImGuiCol_ButtonHovered] = Col4(0x41454b);
+    c[ImGuiCol_ButtonActive] = Col4(0x2b2e32);
+    c[ImGuiCol_Header] = Col4(0x2b4a63);
+    c[ImGuiCol_HeaderHovered] = Col4(0x2f3439);
+    c[ImGuiCol_HeaderActive] = Col4(0x2b4a63);
+    c[ImGuiCol_Separator] = Col4(0x0b0c0d);
+    c[ImGuiCol_ScrollbarBg] = Col4(0, 0);
+    c[ImGuiCol_ScrollbarGrab] = Col4(0x3a3d42);
+    c[ImGuiCol_ScrollbarGrabHovered] = Col4(0x4a4e54);
+    c[ImGuiCol_ScrollbarGrabActive] = Col4(kAccent);
+    c[ImGuiCol_TextSelectedBg] = Col4(kAccent, 0.35f);
+    c[ImGuiCol_CheckMark] = Col4(kAccent);
+    c[ImGuiCol_NavHighlight] = Col4(kAccent, 0.5f);
+    c[ImGuiCol_DragDropTarget] = Col4(kAccent);
+    st.ScaleAllSizes(scale);
+}
+
+// =====================================================================================
+// small widgets
+// =====================================================================================
+
+float EditorUi::TextWidth(ImFont* f, const char* text) const { return f->CalcTextSizeA(f->FontSize, FLT_MAX, 0, text).x; }
+
+void EditorUi::TextClipped(ImFont* f, float x, float y, float maxW, uint32_t color, const std::string& text)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (maxW <= 0) return;
+    if (TextWidth(f, text.c_str()) <= maxW)
+    {
+        dl->AddText(f, f->FontSize, ImVec2(x, y), Col(color), text.c_str());
+        return;
+    }
+    std::string s = text;
+    while (!s.empty() && TextWidth(f, (s + "...").c_str()) > maxW)
+    {
+        s.pop_back();
+        while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0) == 0x80) s.pop_back(); // whole UTF-8 characters
+        if (!s.empty() && static_cast<unsigned char>(s.back()) >= 0xC0) s.pop_back();
+    }
+    s += "...";
+    dl->AddText(f, f->FontSize, ImVec2(x, y), Col(color), s.c_str());
+}
+
+void EditorUi::Engrave(float x, float y, const char* text)
+{
+    ImGui::GetWindowDrawList()->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x, y), Col(kEngraveColor), text);
+}
+
+void EditorUi::Well(float x, float y, float w, float h, float rounding)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), Col(kWellColor), PX(rounding));
+    // inset: dark top edge, a faint light bottom edge
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), Col(0x000000, 0.55f), PX(rounding));
+    dl->AddLine(ImVec2(x + PX(rounding), y + h + 0.5f), ImVec2(x + w - PX(rounding), y + h + 0.5f), Col(0xffffff, 0.05f));
+}
+
+void EditorUi::Chassis(float x, float y, float w, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    GradRect(dl, ImVec2(x, y), ImVec2(x + w, y + h), 0x26282b, 0x1b1c1e, PX(10));
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), Col(0x000000, 0.6f), PX(10));
+    dl->AddLine(ImVec2(x + PX(10), y + 1), ImVec2(x + w - PX(10), y + 1), Col(0xffffff, 0.06f));
+}
+
+bool EditorUi::Button(const char* id, const char* label, float x, float y, float w, float h, bool active, bool enabled)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
+    ImGui::PushID(id);
+    const bool clicked = ImGui::InvisibleButton("##b", ImVec2(w, h)) && enabled;
+    const bool hovered = enabled && ImGui::IsItemHovered();
+    const bool held = enabled && ImGui::IsItemActive();
+    ImGui::PopID();
+    uint32_t top = kButtonTop, bottom = kButtonBottom;
+    if (held)
+        top = 0x26282c, bottom = 0x303338;
+    else if (hovered)
+        top = 0x44484e, bottom = 0x2d3034;
+    GradRect(dl, ImVec2(x, y), ImVec2(x + w, y + h), top, bottom, PX(5), enabled ? 1.0f : 0.55f);
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), active ? Col(kAccent, 0.8f) : Col(0x000000, 0.7f), PX(5));
+    const float tw = TextWidth(m_fontRegular, label);
+    const uint32_t tc = !enabled ? kDimColor : active ? kAccent : kTextColor;
+    dl->AddText(m_fontRegular, m_fontRegular->FontSize, ImVec2(std::round(x + (w - tw) * 0.5f), std::round(y + (h - m_fontRegular->FontSize) * 0.5f)),
+                Col(tc), label);
+    return clicked;
+}
+
+int EditorUi::Segmented(const char* id, const char* const* labels, int count, int current, float x, float y, float w, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    Well(x, y, w, h, 5);
+    const float sw = w / float(count);
+    int clicked = -1;
+    ImGui::PushID(id);
+    for (int i = 0; i < count; ++i)
+    {
+        const float sx = x + sw * float(i);
+        ImGui::SetCursorScreenPos(ImVec2(sx, y));
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##s", ImVec2(sw, h))) clicked = i;
+        const bool hovered = ImGui::IsItemHovered();
+        ImGui::PopID();
+        const ImVec2 a(sx + PX(2), y + PX(2)), b(sx + sw - PX(2), y + h - PX(2));
+        if (i == current)
+        {
+            GradRect(dl, a, b, 0x2f5470, 0x223e54, PX(4));
+            dl->AddRect(a, b, Col(kAccent, 0.45f), PX(4));
+        }
+        else if (hovered)
+            dl->AddRectFilled(a, b, Col(0xffffff, 0.05f), PX(4));
+        ImFont* f = m_fontSmall;
+        const float tw = TextWidth(f, labels[i]);
+        dl->AddText(f, f->FontSize, ImVec2(std::round(sx + (sw - tw) * 0.5f), std::round(y + (h - f->FontSize) * 0.5f)),
+                    Col(i == current ? kAccent : hovered ? kTextColor : 0xaab0b7), labels[i]);
+    }
+    ImGui::PopID();
+    return clicked;
+}
+
+float EditorUi::KnobCellHeight(float diameter) const { return diameter + m_fontLabel->FontSize + m_fontSmall->FontSize + PX(6); }
+
+bool EditorUi::KnobCore(const char* id, float& v, float def, float x, float y, float w, float diameter, const char* label,
+                        const std::string& valueText, bool* activated, bool* deactivated, bool lit)
+{
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float r = diameter * 0.5f;
+    const ImVec2 c(std::round(x + w * 0.5f), std::round(y + r));
+    ImGui::SetCursorScreenPos(ImVec2(c.x - std::max(r, w * 0.35f), y));
+    ImGui::InvisibleButton(id, ImVec2(std::max(diameter, w * 0.7f), diameter + m_fontLabel->FontSize));
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID sid = ImGui::GetItemID();
+    bool changed = false;
+    if (ImGui::IsItemActivated())
+    {
+        st->SetFloat(sid, v);
+        *activated = true;
+    }
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+    {
+        v = def;
+        st->SetFloat(sid, def);
+        changed = true;
+    }
+    else if (ImGui::IsItemActive())
+    {
+        const float start = st->GetFloat(sid, v);
+        const float dy = (io.MouseClickedPos[0].y - io.MousePos.y) / m_scale;
+        const float nv = std::clamp(start + dy * (io.KeyShift ? 0.001f : 0.005f), 0.0f, 1.0f);
+        if (nv != v)
+        {
+            v = nv;
+            changed = true;
+        }
+    }
+    if (ImGui::IsItemDeactivated()) *deactivated = true;
+    if (ImGui::IsItemHovered() && !ImGui::IsItemActive() && io.MouseWheel != 0)
+    {
+        v = std::clamp(v + io.MouseWheel * (io.KeyShift ? 0.005f : 0.025f), 0.0f, 1.0f);
+        changed = true;
+        *activated = *deactivated = true; // one gesture
+    }
+    const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+
+    // the dial: a track from 7 to 5 o'clock, the value in the accent
+    const float a0 = 0.75f * kPi, a1 = 2.25f * kPi;
+    const float av = a0 + (a1 - a0) * v;
+    dl->PathArcTo(c, r - PX(1.5f), a0, a1, 40);
+    dl->PathStroke(Col(0x0a0b0c), 0, PX(3.5f));
+    if (v > 0.001f)
+    {
+        dl->PathArcTo(c, r - PX(1.5f), a0, av, 40);
+        dl->PathStroke(lit ? Col(kAccent) : Col(0x5c636b), 0, PX(3.0f));
+    }
+    const float rb = r - PX(5);
+    const int v0 = dl->VtxBuffer.Size;
+    dl->AddCircleFilled(c, rb, IM_COL32_WHITE, 32);
+    ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, v0, dl->VtxBuffer.Size, ImVec2(c.x, c.y - rb), ImVec2(c.x, c.y + rb),
+                                                  Col(hot ? 0x50545a : 0x464a50), Col(0x232528));
+    dl->AddCircle(c, rb, Col(0x000000, 0.7f), 32, 1.0f);
+    const ImVec2 dir(std::cos(av), std::sin(av));
+    dl->AddLine(c + dir * (rb * 0.25f), c + dir * (rb - PX(1.5f)), Col(0xf2f4f6), PX(2.0f));
+
+    // legend and value
+    const float ly = y + diameter + PX(2);
+    const float lw = TextWidth(m_fontLabel, label);
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(std::round(x + (w - lw) * 0.5f), ly), Col(kEngraveColor), label);
+    const float vw = TextWidth(m_fontSmall, valueText.c_str());
+    dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(std::round(x + (w - vw) * 0.5f), ly + m_fontLabel->FontSize + PX(1)),
+                Col(hot ? kLcdText : 0xa7adb4), valueText.c_str());
+    return changed;
+}
+
+void EditorUi::ParamKnob(clap_id param, const char* label, float x, float y, float w, float diameter, const std::string& valueText, bool lit)
+{
+    const ParamSpec* spec = FindParam(param);
+    if (!spec) return;
+    const double range = spec->max - spec->min;
+    float n = float((m_plugin.ParamValue(param) - spec->min) / range);
+    const float def = float((spec->def - spec->min) / range);
+    bool act = false, deact = false;
+    char id[32];
+    std::snprintf(id, sizeof id, "##p%u", unsigned(param));
+    const bool changed = KnobCore(id, n, def, x, y, w, diameter, label, valueText, &act, &deact, lit);
+    if (act) m_plugin.BeginGesture(param);
+    if (changed)
+    {
+        double val = spec->min + double(n) * range;
+        if (spec->stepped) val = std::round(val);
+        m_plugin.SetParamFromUi(param, val);
+        if (param == kParamVolume) m_plugin.SetVolumeFromUi(val, false);
+    }
+    if (deact)
+    {
+        m_plugin.EndGesture(param);
+        if (param == kParamVolume) m_plugin.SetVolumeFromUi(m_plugin.ParamValue(param), true);
+    }
+}
+
+void EditorUi::PadKnob(const char* id, const char* label, float x, float y, float w, float diameter, float value, float def, float (*toNorm)(float),
+                       float (*fromNorm)(float), void (*set)(Pad&, float), const std::string& valueText)
+{
+    float n = toNorm(value);
+    bool act = false, deact = false;
+    if (KnobCore(id, n, toNorm(def), x, y, w, diameter, label, valueText, &act, &deact))
+    {
+        const float nv = fromNorm(n);
+        m_plugin.EditPad(m_plugin.SelectedPad(), [&](Pad& p) { set(p, nv); });
+    }
+}
+
+// =====================================================================================
+// helpers
+// =====================================================================================
+
+std::string EditorUi::PadName(int pad) const
+{
+    char b[8];
+    std::snprintf(b, sizeof b, "%s%02d", kBankNames[pad / kPadsPerBank], pad % kPadsPerBank + 1);
+    return b;
+}
+
+std::string EditorUi::SoundTitle(const Pad& p) const
+{
+    if (!p.HasSound()) return {};
+    if (const SoundInfo* s = m_plugin.Info(p.assetId); s && !s->title.empty()) return s->title;
+    if (p.IsLocalFile())
+    {
+        std::string name = p.assetId.substr(5);
+        const size_t slash = name.find_last_of("/\\");
+        return slash == std::string::npos ? name : name.substr(slash + 1);
+    }
+    return p.assetId;
+}
+
+const std::vector<float>& EditorUi::Peaks(const std::string& assetId)
+{
+    static const std::vector<float> kNone;
+    if (auto it = m_peaks.find(assetId); it != m_peaks.end()) return it->second;
+    const AudioPtr a = m_plugin.Sound(assetId);
+    if (!a || a->Frames() == 0) return kNone;
+    constexpr size_t kBins = 600;
+    std::vector<float> peaks(kBins * 2, 0.0f);
+    const size_t n = a->Frames();
+    for (size_t b = 0; b < kBins; ++b)
+    {
+        const size_t from = b * n / kBins, to = std::max(from + 1, (b + 1) * n / kBins);
+        float lo = 0, hi = 0;
+        for (const auto& ch : a->channels)
+            for (size_t i = from; i < to && i < n; ++i)
+            {
+                lo = std::min(lo, ch[i]);
+                hi = std::max(hi, ch[i]);
+            }
+        peaks[b * 2] = lo;
+        peaks[b * 2 + 1] = hi;
+    }
+    if (m_peaks.size() > 128) m_peaks.clear();
+    return m_peaks[assetId] = std::move(peaks);
+}
+
+int EditorUi::PadAt(float x, float y) const
+{
+    if (!m_padRectsValid || m_view != View::Pads) return -1;
+    for (int i = 0; i < kPadsPerBank; ++i)
+    {
+        const float px = m_padRects[size_t(i) * 4], py = m_padRects[size_t(i) * 4 + 1], s = m_padRects[size_t(i) * 4 + 2];
+        if (x >= px && x < px + s && y >= py && y < py + s) return m_plugin.Bank() * kPadsPerBank + i;
+    }
+    return -1;
+}
+
+SoundInfo EditorUi::InfoFrom(const samplecloud::Asset& a) const
+{
+    SoundInfo s;
+    s.title = a.title;
+    s.packTitle = a.pack ? a.pack->title : std::string();
+    s.publisher = a.publisherName;
+    s.sampleType = a.sampleType;
+    s.bpm = a.bpm;
+    s.key = a.key;
+    s.durationMs = a.durationMs;
+    s.sizeBytes = a.downloadSizeBytes;
+    s.previewUrl = a.previewMp3Url;
+    return s;
+}
+
+void EditorUi::AssignAsset(int pad, const samplecloud::Asset& a)
+{
+    m_plugin.StopAudition();
+    m_plugin.AssignSound(pad, a.id, InfoFrom(a));
+}
+
+void EditorUi::Tap()
+{
+    const double now = ImGui::GetTime();
+    if (!m_taps.empty() && now - m_taps.back() > 2.0) m_taps.clear();
+    m_taps.push_back(now);
+    if (m_taps.size() > 5) m_taps.erase(m_taps.begin());
+    if (m_taps.size() < 2) return;
+    const double interval = (m_taps.back() - m_taps.front()) / double(m_taps.size() - 1);
+    if (interval <= 0) return;
+    m_plugin.SetFollowHost(false);
+    m_plugin.SetKitBpm(std::round(60.0 / interval * 10.0) / 10.0);
+}
+
+void EditorUi::OnFilesDropped(const std::vector<std::string>& paths, float x, float y)
+{
+    if (paths.size() == 1 && EndsWith(paths[0], ".json"))
+    {
+        m_plugin.OpenKitFile(paths[0]);
+        return;
+    }
+    int pad = PadAt(x, y);
+    if (pad < 0) pad = m_plugin.SelectedPad();
+    const int placed = m_plugin.AssignFiles(pad, paths);
+    if (placed > 0)
+        m_plugin.Select(pad % kPadsPerBank);
+    m_message = placed ? std::to_string(placed) + (placed == 1 ? " sound placed on " : " sounds placed from ") + PadName(pad)
+                       : std::string("Nothing to place: drop WAV, AIFF, FLAC, MP3 or Ogg files, or a kit (.json).");
+    m_messageTime = ImGui::GetTime();
+}
+
+void EditorUi::RunDeferredActions()
+{
+    const Pick pick = m_pick;
+    m_pick = Pick::None;
+    if (pick == Pick::AudioFiles)
+    {
+        const auto paths = platform::PickFiles(m_native, "Load sounds onto pads", "Audio files",
+                                               {"*.wav", "*.aif", "*.aiff", "*.flac", "*.mp3", "*.ogg"}, true, {});
+        if (!paths.empty()) m_plugin.AssignFiles(m_pickPad, paths);
+    }
+    else if (pick == Pick::KitFile)
+    {
+        const auto paths = platform::PickFiles(m_native, "Open a kit", "Kits (*.json)", {"*.json"}, false, CloudSession::LocalKitsFolder());
+        if (!paths.empty()) m_plugin.OpenKitFile(paths[0]);
+    }
+}
+
+// =====================================================================================
+// the frame
+// =====================================================================================
+
+void EditorUi::Frame()
+{
+    m_plugin.OnMainThread();
+    ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 size = io.DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::Begin("##beats", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                     ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
+    ImGui::PopStyleVar(3);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilledMultiColor(ImVec2(0, 0), size, Col(kChassisTop), Col(kChassisTop), Col(kChassisBottom), Col(kChassisBottom));
+
+    CloudSession::View v;
+    m_plugin.Cloud().Read([&](const CloudSession::View& view) { v = view; });
+    m_v = &v;
+    if (!m_searchedOnce)
+    {
+        m_searchedOnce = true;
+        m_plugin.Cloud().Search(m_filters, false);
+    }
+    // the search follows typing after a pause
+    if (m_queryChanged >= 0 && ImGui::GetTime() - m_queryChanged > 0.35)
+    {
+        m_queryChanged = -1;
+        m_filters.q = m_query;
+        m_plugin.Cloud().Search(m_filters, false);
+    }
+
+    const float m = PX(12);
+    const float topH = PX(58);
+    DrawTopBar(v);
+
+    const float W = size.x, H = size.y;
+    const float statusH = PX(26);
+    const float bodyY = topH + m * 0.5f;
+    const float bodyH = H - bodyY - statusH - m * 0.5f;
+    const float browserW = std::clamp(W * 0.28f, PX(300), PX(440));
+    const float browserX = W - m - browserW;
+    const float leftW = browserX - m * 2;
+    const float deckW = std::round(leftW * 0.55f);
+    const float panelX = m + deckW + m;
+    const float panelW = browserX - m - panelX;
+
+    DrawDeck(m, bodyY, deckW, bodyH);
+    if (m_view == View::Pads)
+        DrawPanel(panelX, bodyY, panelW, bodyH);
+    else
+    {
+        m_padRectsValid = false;
+        const float headH = PX(70);
+        DrawFxView(m, bodyY + headH, browserX - m * 2, bodyH - headH);
+    }
+    DrawBrowser(v, browserX, bodyY, browserW, bodyH);
+    DrawStatus(v, m, H - statusH, W - m * 2);
+    HandleKeys();
+    DrawKitsMenu(v);
+    DrawHelp();
+
+    ImGui::End();
+    m_v = nullptr;
+}
+
+void EditorUi::HandleKeys()
+{
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.WantTextInput || io.KeyCtrl || io.KeyAlt) return;
+    const int bank = m_plugin.Bank();
+    for (int i = 0; i < kPadsPerBank; ++i)
+    {
+        const int pad = bank * kPadsPerBank + i;
+        if (ImGui::IsKeyPressed(kPadKeys[i], false) && !m_keyDown[size_t(i)])
+        {
+            m_keyDown[size_t(i)] = true;
+            m_plugin.PadDown(pad, 110);
+        }
+        else if (m_keyDown[size_t(i)] && !ImGui::IsKeyDown(kPadKeys[i]))
+        {
+            m_keyDown[size_t(i)] = false;
+            m_plugin.PadUp(pad);
+        }
+    }
+}
+
+// =====================================================================================
+// top bar
+// =====================================================================================
+
+void EditorUi::DrawTopBar(const CloudSession::View& v)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float W = ImGui::GetIO().DisplaySize.x;
+    const float h = PX(58);
+    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(W, h), Col(0x303237), Col(0x303237), Col(0x222427), Col(0x222427));
+    dl->AddLine(ImVec2(0, h - 0.5f), ImVec2(W, h - 0.5f), Col(0x000000, 0.8f));
+    dl->AddLine(ImVec2(0, 0.5f), ImVec2(W, 0.5f), Col(0xffffff, 0.06f));
+    const float cy = h * 0.5f;
+    float x = PX(16);
+
+    // brand: the LED and the name
+    dl->AddCircleFilled(ImVec2(x + PX(5), cy), PX(9), Col(kAccent, 0.12f));
+    dl->AddCircleFilled(ImVec2(x + PX(5), cy), PX(4.5f), Col(kAccent));
+    x += PX(18);
+    Engrave(x, cy - PX(16), "SAMPLECLOUD");
+    dl->AddText(m_fontTitle, m_fontTitle->FontSize, ImVec2(x, cy - PX(5)), Col(kTextColor), "Beats");
+    x += PX(96);
+
+    // the kit's title and tags
+    const KitMeta& meta = m_plugin.Meta();
+    if (!m_titleEditing && m_titleFor != meta.title)
+    {
+        std::snprintf(m_title, sizeof m_title, "%s", meta.title.c_str());
+        m_titleFor = meta.title;
+    }
+    // the right-hand group (visibility, save, share, kits, account) takes this much
+    const float rightW = PX(130 + 8 + 64 + 6 + 62 + 6 + 98 + 6 + 62 + 6 + 86);
+    const float rightX = W - PX(14) - rightW;
+    const float bpmW = PX(92 + 5 + 50 + 5 + 46);
+    const float titleW = std::clamp(rightX - PX(16) - bpmW - x - PX(150), PX(130), PX(280));
+    ImGui::SetCursorScreenPos(ImVec2(x, cy - PX(15)));
+    ImGui::SetNextItemWidth(titleW);
+    ImGui::PushFont(m_fontRegular);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(PX(8), PX(6)));
+    ImGui::InputTextWithHint("##title", "Untitled kit", m_title, sizeof m_title, meta.editable ? 0 : ImGuiInputTextFlags_None);
+    ImGui::PopStyleVar();
+    ImGui::PopFont();
+    if (ImGui::IsItemActive()) m_titleEditing = true;
+    if (ImGui::IsItemDeactivated())
+    {
+        m_titleEditing = false;
+        m_plugin.SetKitTitle(m_title);
+        m_titleFor = m_title;
+    }
+    float tx = x + titleW + PX(8);
+    const float tagsEnd = rightX - PX(16) - bpmW - PX(8);
+    auto tag = [&](const std::string& text, uint32_t color) {
+        const float tw = TextWidth(m_fontLabel, text.c_str()) + PX(10);
+        if (tx + tw > tagsEnd) return; // no room: the tempo box comes first
+        dl->AddRect(ImVec2(tx, cy - PX(8)), ImVec2(tx + tw, cy + PX(8)), Col(color, 0.6f), PX(8));
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(tx + PX(5), cy - m_fontLabel->FontSize * 0.5f), Col(color), text.c_str());
+        tx += tw + PX(5);
+    };
+    if (!meta.editable && !meta.owner.empty()) tag("BY " + meta.owner, kEngraveColor);
+    if (!meta.id.empty())
+        tag("SAMPLE.CLOUD", kAccent);
+    else if (!m_plugin.KitFile().empty())
+        tag("FILE", kEngraveColor);
+    if (m_plugin.Dirty()) tag("UNSAVED", kWarnColor);
+
+    // tempo
+    const float bpmX = rightX - PX(16) - bpmW;
+    DrawBpmBox(bpmX, cy - PX(17), PX(34));
+
+    // right side, from the right edge
+    float rx = W - PX(14);
+    const float bh = PX(32), by = cy - bh * 0.5f;
+    DrawAccount(v, rx - PX(130), by, PX(130));
+    rx -= PX(130) + PX(8);
+    rx -= PX(64);
+    if (Button("kits", "Kits", rx, by, PX(64), bh))
+    {
+        m_plugin.Cloud().LoadKits();
+        ImGui::OpenPopup("kits");
+    }
+    // the menu's arrow
+    dl->AddTriangleFilled(ImVec2(rx + PX(50), by + bh * 0.5f - PX(2)), ImVec2(rx + PX(57), by + bh * 0.5f - PX(2)),
+                          ImVec2(rx + PX(53.5f), by + bh * 0.5f + PX(3)), Col(0xaab0b7));
+    rx -= PX(6) + PX(62);
+    if (Button("share", "Share", rx, by, PX(62), bh))
+    {
+        std::string msg;
+        if (meta.id.empty())
+            msg = v.cloudKitsUnavailable || !m_plugin.Cloud().SignedIn()
+                      ? "Sharing needs the kit on sample.cloud. Saving kits there from the plugin is not possible yet (no kit API)."
+                      : "Save the kit on sample.cloud first, as unlisted or public.";
+        else if (meta.visibility == "private" && meta.editable)
+            msg = "This kit is private: make it unlisted or public and save it to share it.";
+        else
+        {
+            const std::string url = m_plugin.Cloud().KitUrl(meta.id);
+            ImGui::SetClipboardText(url.c_str());
+            msg = "Link copied: " + url;
+        }
+        m_message = msg;
+        m_messageTime = ImGui::GetTime();
+    }
+    rx -= PX(6) + PX(98);
+    if (Button("saveas", "Save as new", rx, by, PX(98), bh, false, !v.kitBusy)) m_plugin.SaveKit(true);
+    rx -= PX(6) + PX(62);
+    if (Button("save", v.kitBusy ? "Saving" : "Save", rx, by, PX(62), bh, m_plugin.Dirty(), !v.kitBusy)) m_plugin.SaveKit(false);
+    rx -= PX(6) + PX(86);
+    {
+        const std::string label = meta.visibility == "public" ? "Public" : meta.visibility == "unlisted" ? "Unlisted" : "Private";
+        if (Button("vis", label.c_str(), rx, by, PX(86), bh, false, meta.editable)) ImGui::OpenPopup("visibility");
+        ImGui::SetItemTooltip("Who can open the kit on sample.cloud: only you, anyone with the link, or everyone.");
+        ImGui::SetNextWindowPos(ImVec2(rx, by + bh + PX(4)));
+        if (ImGui::BeginPopup("visibility"))
+        {
+            const char* keys[] = {"private", "unlisted", "public"};
+            const char* names[] = {"Private: only you", "Unlisted: anyone with the link", "Public: listed on sample.cloud"};
+            for (int i = 0; i < 3; ++i)
+                if (ImGui::Selectable(names[i], meta.visibility == keys[i])) m_plugin.SetKitVisibility(keys[i]);
+            ImGui::EndPopup();
+        }
+    }
+}
+
+void EditorUi::DrawBpmBox(float x, float y, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGuiIO& io = ImGui::GetIO();
+    const float valueW = PX(92);
+    // the LCD with the tempo
+    GradRect(dl, ImVec2(x, y), ImVec2(x + valueW, y + h), kLcdTop, kLcdBottom, PX(5));
+    dl->AddRect(ImVec2(x, y), ImVec2(x + valueW, y + h), Col(0x000000, 0.8f), PX(5));
+    const bool follow = m_plugin.FollowHost() && m_plugin.HostBpm() > 0;
+    const double bpm = m_plugin.EffectiveBpm();
+    const std::string text = Fmt("%.1f", bpm);
+    dl->AddText(m_fontLcd, m_fontLcd->FontSize, ImVec2(x + PX(8), y + (h - m_fontLcd->FontSize) * 0.5f), Col(kLcdText), text.c_str());
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + valueW - PX(28), y + (h - m_fontLabel->FontSize) * 0.5f),
+                Col(kLcdText, 0.6f), "BPM");
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
+    ImGui::InvisibleButton("##bpm", ImVec2(valueW, h));
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID sid = ImGui::GetItemID();
+    if (ImGui::IsItemActivated()) st->SetFloat(sid, float(bpm));
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f))
+    {
+        const float dy = (io.MouseClickedPos[0].y - io.MousePos.y) / m_scale;
+        const double nb = st->GetFloat(sid, float(bpm)) + dy * (io.KeyShift ? 0.02 : 0.25);
+        m_plugin.SetFollowHost(false);
+        m_plugin.SetKitBpm(io.KeyShift ? nb : std::round(nb));
+    }
+    if (ImGui::IsItemHovered() && io.MouseWheel != 0)
+    {
+        m_plugin.SetFollowHost(false);
+        m_plugin.SetKitBpm(std::round(bpm) + (io.MouseWheel > 0 ? 1 : -1) * (io.KeyShift ? 0.1 : 1.0));
+    }
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) ImGui::OpenPopup("bpm_edit");
+    ImGui::SetItemTooltip("Tempo the loops follow. Drag or scroll to change it (Shift: finer), double-click to type it.");
+    ImGui::SetNextWindowPos(ImVec2(x, y + h + PX(4)));
+    if (ImGui::BeginPopup("bpm_edit"))
+    {
+        static double typed = 120;
+        if (ImGui::IsWindowAppearing())
+        {
+            typed = bpm;
+            ImGui::SetKeyboardFocusHere();
+        }
+        ImGui::SetNextItemWidth(PX(110));
+        if (ImGui::InputDouble("BPM", &typed, 0, 0, "%.1f", ImGuiInputTextFlags_EnterReturnsTrue))
+        {
+            m_plugin.SetFollowHost(false);
+            m_plugin.SetKitBpm(typed);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    float bx = x + valueW + PX(5);
+    const bool hostKnown = m_plugin.HostBpm() > 0;
+    if (Button("host", "Host", bx, y, PX(50), h, m_plugin.FollowHost())) m_plugin.SetFollowHost(!m_plugin.FollowHost());
+    ImGui::SetItemTooltip("%s", hostKnown ? (follow ? "Following the host's tempo. Click to use the kit's own tempo."
+                                                    : "Click to follow the host's tempo.")
+                                          : "Follow the host's tempo (the host sends none now: the kit's tempo is used).");
+    bx += PX(55);
+    if (Button("tap", "Tap", bx, y, PX(46), h)) Tap();
+    ImGui::SetItemTooltip("Tap the tempo.");
+}
+
+void EditorUi::DrawAccount(const CloudSession::View& v, float x, float y, float w)
+{
+    const float h = PX(32);
+    switch (v.account)
+    {
+    case CloudSession::Account::Checking:
+        Button("acct", "Checking...", x, y, w, h, false, false);
+        break;
+    case CloudSession::Account::SignedOut:
+        if (Button("acct", "Sign in", x, y, w, h, true)) m_plugin.Cloud().SignIn();
+        ImGui::SetItemTooltip("Sign in to sample.cloud: full-quality sounds and your kits. Shared with SampleCloud Player.");
+        break;
+    case CloudSession::Account::SigningIn:
+        if (Button("acct", "Cancel sign-in", x, y, w, h)) m_plugin.Cloud().CancelSignIn();
+        break;
+    case CloudSession::Account::SignedIn:
+    {
+        // SCBEATS_EDITOR_ANONYMOUS: no account name on screen (screenshots for documentation)
+        static const bool anonymous = std::getenv("SCBEATS_EDITOR_ANONYMOUS") != nullptr;
+        std::string name = v.userName.empty() || anonymous ? std::string("Signed in") : v.userName;
+        if (Button("acct", name.c_str(), x, y, w, h)) ImGui::OpenPopup("account");
+        ImGui::SetNextWindowPos(ImVec2(x, y + h + PX(4)));
+        if (ImGui::BeginPopup("account"))
+        {
+            ImGui::TextDisabled("Signed in to sample.cloud");
+            if (ImGui::Selectable("Open sample.cloud/pads")) platform::OpenUrl("https://sample.cloud/pads");
+            if (ImGui::Selectable("Sign out")) m_plugin.Cloud().SignOut();
+            ImGui::EndPopup();
+        }
+        break;
+    }
+    }
+}
+
+void EditorUi::DrawKitsMenu(const CloudSession::View& v)
+{
+    const float W = ImGui::GetIO().DisplaySize.x;
+    ImGui::SetNextWindowPos(ImVec2(W - PX(14) - PX(130) - PX(8) - PX(64), PX(52)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(PX(340), 0));
+    if (!ImGui::BeginPopup("kits")) return;
+    const KitMeta& meta = m_plugin.Meta();
+    if (ImGui::Selectable("New kit")) m_plugin.NewKit();
+    if (ImGui::Selectable("Open kit file...")) m_pick = Pick::KitFile;
+    ImGui::Separator();
+
+    auto list = [&](const char* title, const std::vector<CloudSession::KitEntry>& kits, const char* empty) {
+        ImGui::PushFont(m_fontLabel);
+        ImGui::TextColored(Col4(kEngraveColor), "%s", title);
+        ImGui::PopFont();
+        if (kits.empty())
+        {
+            ImGui::TextDisabled("%s", v.kitsLoading ? "Loading..." : empty);
+            return;
+        }
+        for (size_t i = 0; i < kits.size(); ++i)
+        {
+            const auto& k = kits[i];
+            ImGui::PushID(int(i));
+            ImGui::PushID(title);
+            const bool current = (!k.id.empty() && k.id == meta.id) || (!k.path.empty() && k.path == m_plugin.KitFile());
+            if (ImGui::Selectable(k.title.empty() ? "Untitled kit" : k.title.c_str(), current))
+            {
+                if (!k.id.empty())
+                    m_plugin.OpenKit(k.id);
+                else
+                    m_plugin.OpenKitFile(k.path);
+            }
+            if (!k.info.empty())
+            {
+                ImGui::SameLine(PX(220));
+                ImGui::TextDisabled("%s", k.info.c_str());
+            }
+            ImGui::PopID();
+            ImGui::PopID();
+        }
+    };
+
+    ImGui::BeginChild("##kitlist", ImVec2(0, PX(360)), ImGuiChildFlags_None);
+    if (v.cloudKitsUnavailable)
+    {
+        ImGui::PushFont(m_fontLabel);
+        ImGui::TextColored(Col4(kEngraveColor), "MY KITS ON SAMPLE.CLOUD");
+        ImGui::PopFont();
+        ImGui::PushTextWrapPos(PX(320));
+        ImGui::TextDisabled("The public API has no kit routes yet, so your kits are saved on this computer.");
+        ImGui::PopTextWrapPos();
+    }
+    else if (v.account != CloudSession::Account::SignedIn)
+    {
+        ImGui::PushFont(m_fontLabel);
+        ImGui::TextColored(Col4(kEngraveColor), "MY KITS ON SAMPLE.CLOUD");
+        ImGui::PopFont();
+        ImGui::TextDisabled("Sign in to see your kits.");
+    }
+    else
+        list("MY KITS ON SAMPLE.CLOUD", v.myKits, "No kits yet.");
+    ImGui::Spacing();
+    list("ON THIS COMPUTER", v.localKits, "No kit files yet.");
+    if (ImGui::SmallButton("Show folder")) platform::OpenFolder(CloudSession::LocalKitsFolder());
+    ImGui::Spacing();
+    list("PUBLIC KITS", v.publicKits, "None found.");
+    if (!v.kitsError.empty()) ImGui::TextColored(Col4(kRedColor), "%s", v.kitsError.c_str());
+    ImGui::EndChild();
+
+    const bool canDelete = (!meta.id.empty() && meta.editable) || !m_plugin.KitFile().empty();
+    if (canDelete)
+    {
+        ImGui::Separator();
+        if (ImGui::Selectable("Delete this kit...", false, ImGuiSelectableFlags_NoAutoClosePopups)) ImGui::OpenPopup("delete_kit");
+        if (ImGui::BeginPopupModal("delete_kit", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+        {
+            ImGui::Text("Delete \"%s\"%s?", meta.title.empty() ? "Untitled kit" : meta.title.c_str(),
+                        !meta.id.empty() ? " from sample.cloud" : " (the file on this computer)");
+            ImGui::TextDisabled("This cannot be undone.");
+            if (ImGui::Button("Delete"))
+            {
+                m_plugin.DeleteKit();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+    }
+    ImGui::EndPopup();
+}
+
+// =====================================================================================
+// the deck: banks, view, master, pads
+// =====================================================================================
+
+void EditorUi::DrawDeck(float x, float y, float w, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float headH = PX(62);
+    Chassis(x, y, w, m_view == View::Pads ? h : headH);
+    const float pad = PX(12);
+    float cx = x + pad;
+    const float by = y + PX(24), bh = PX(30);
+
+    // banks
+    Engrave(cx, y + PX(8), "BANK");
+    for (int b = 0; b < kBanks; ++b)
+    {
+        char id[8];
+        std::snprintf(id, sizeof id, "bank%d", b);
+        if (Button(id, kBankNames[b], cx, by, PX(32), bh, m_plugin.Bank() == b)) m_plugin.SetBank(b);
+        // a dot when a bank has sounds
+        bool any = false;
+        for (int i = 0; i < kPadsPerBank; ++i) any |= m_plugin.Kit().At(b, i).HasSound();
+        if (any) dl->AddCircleFilled(ImVec2(cx + PX(26), by + PX(6)), PX(2), Col(kAccent, 0.8f));
+        cx += PX(36);
+    }
+    cx += PX(8);
+
+    // view
+    Engrave(cx, y + PX(8), "VIEW");
+    const char* views[] = {"Pads", "FX"};
+    const int vsel = Segmented("view", views, 2, m_view == View::Pads ? 0 : 1, cx, by, PX(104), bh);
+    if (vsel == 0) m_view = View::Pads;
+    if (vsel == 1) m_view = View::Fx;
+    cx += PX(116);
+
+    // stop
+    if (Button("stop", "Stop", cx, by, PX(56), bh))
+    {
+        m_plugin.StopAll();
+        m_plugin.StopAudition();
+    }
+    ImGui::SetItemTooltip("Stops every sound.");
+    cx += PX(62);
+    if (Button("help", "?", cx, by, PX(28), bh)) m_helpOpen = true;
+
+    // master volume and meter at the right end
+    const float knobD = PX(34);
+    const float kx = x + w - pad - PX(58) - PX(14);
+    const double vol = m_plugin.ParamValue(kParamVolume);
+    ParamKnob(kParamVolume, "MASTER", kx, y + PX(4), PX(58), knobD, vol <= 0 ? std::string("-inf") : Fmt("%.1f dB", 20.0 * std::log10(vol)));
+    const float mx = x + w - pad - PX(8), my = y + PX(10), mh = headH - PX(20);
+    const float now = float(ImGui::GetTime());
+    const float dt = std::clamp(now - float(m_lastFrame), 0.0f, 0.2f);
+    m_lastFrame = now;
+    const float peaks[2] = {m_plugin.GetEngine().PeakL(), m_plugin.GetEngine().PeakR()};
+    for (int c = 0; c < 2; ++c)
+    {
+        m_meter[c] = std::max(peaks[c], m_meter[c] * std::exp(-dt * 6.0f));
+        const float db = 20.0f * std::log10(std::max(m_meter[c], 1e-5f));
+        const float t = std::clamp((db + 48.0f) / 48.0f, 0.0f, 1.0f);
+        const float bx = mx + float(c) * PX(4);
+        dl->AddRectFilled(ImVec2(bx, my), ImVec2(bx + PX(3), my + mh), Col(kWellColor));
+        dl->AddRectFilled(ImVec2(bx, my + mh * (1 - t)), ImVec2(bx + PX(3), my + mh), Col(db > -0.5f ? kRedColor : kAccent));
+    }
+
+    if (m_view == View::Pads) DrawPads(x + pad, y + headH, w - pad * 2, h - headH - pad);
+}
+
+void EditorUi::DrawPads(float x, float y, float w, float h)
+{
+    const float gap = PX(10);
+    const float size = std::floor(std::min((w - gap * 3) / 4, (h - gap * 3) / 4));
+    const float gx = x + std::floor((w - (size * 4 + gap * 3)) * 0.5f);
+    const float gy = y + std::floor((h - (size * 4 + gap * 3)) * 0.5f);
+    for (int i = 0; i < kPadsPerBank; ++i)
+    {
+        const int col = i % 4, row = 3 - i / 4; // pad 1 bottom left
+        const float px = gx + float(col) * (size + gap), py = gy + float(row) * (size + gap);
+        m_padRects[size_t(i) * 4] = px;
+        m_padRects[size_t(i) * 4 + 1] = py;
+        m_padRects[size_t(i) * 4 + 2] = size;
+        DrawPad(i, px, py, size);
+    }
+    m_padRectsValid = true;
+}
+
+void EditorUi::DrawPad(int index, float x, float y, float size)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    Engine& engine = m_plugin.GetEngine();
+    const int pad = m_plugin.Bank() * kPadsPerBank + index;
+    const Pad& p = m_plugin.Kit().pads[size_t(pad)];
+    const double now = ImGui::GetTime();
+    const uint32_t hits = engine.Hits(pad);
+    if (hits != m_seenHits[size_t(pad)])
+    {
+        m_seenHits[size_t(pad)] = hits;
+        m_flash[size_t(pad)] = now;
+    }
+    const float flash = std::clamp(1.0f - float(now - m_flash[size_t(pad)]) / 0.3f, 0.0f, 1.0f);
+    const float playhead = engine.Playhead(pad);
+    const bool selected = index == m_plugin.SelectedIndex();
+    const bool local = p.IsLocalFile();
+
+    // the rubber pad
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
+    ImGui::PushID(pad);
+    ImGui::InvisibleButton("##pad", ImVec2(size, size));
+    const bool hovered = ImGui::IsItemHovered();
+    if (ImGui::IsItemActivated())
+    {
+        m_plugin.Select(index);
+        m_mouseHeldPad = pad;
+        // velocity from where it is hit: louder towards the top, as on a velocity-sensitive pad
+        const float rel = std::clamp((ImGui::GetIO().MousePos.y - y) / size, 0.0f, 1.0f);
+        m_plugin.PadDown(pad, std::clamp(int(std::lround(127.0f - rel * 50.0f)), 1, 127));
+    }
+    if (ImGui::IsItemDeactivated() && m_mouseHeldPad == pad)
+    {
+        m_plugin.PadUp(pad);
+        m_mouseHeldPad = -1;
+    }
+    if (p.HasSound() && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoDisableHover))
+    {
+        ImGui::SetDragDropPayload("SCB_PAD", &pad, sizeof(int));
+        ImGui::Text("%s  %s", PadName(pad).c_str(), SoundTitle(p).c_str());
+        ImGui::TextDisabled("Drop on a pad to move it (Ctrl: copy)");
+        ImGui::EndDragDropSource();
+    }
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SCB_PAD"))
+        {
+            m_plugin.MovePad(*static_cast<const int*>(pl->Data), pad, ImGui::GetIO().KeyCtrl);
+            m_plugin.Select(index);
+        }
+        if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SCB_ASSET"))
+        {
+            const std::string id(static_cast<const char*>(pl->Data), size_t(pl->DataSize));
+            if (m_v)
+                for (const auto& a : m_v->results)
+                    if (a.id == id)
+                    {
+                        AssignAsset(pad, a);
+                        m_plugin.Select(index);
+                        break;
+                    }
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (ImGui::BeginPopupContextItem("##padmenu"))
+    {
+        ImGui::TextDisabled("Pad %s", PadName(pad).c_str());
+        if (ImGui::Selectable("Load files from this computer..."))
+        {
+            m_pick = Pick::AudioFiles;
+            m_pickPad = pad;
+        }
+        if (p.HasSound() && !local && ImGui::Selectable("Open on sample.cloud")) platform::OpenUrl(CloudSession::SoundPageUrl(p.assetId).c_str());
+        if (p.HasSound() && ImGui::Selectable("Clear pad")) m_plugin.ClearPad(pad);
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+
+    const ImVec2 a(x, y), b(x + size, y + size);
+    const float r = PX(8);
+    // shadow, body, highlight
+    dl->AddRectFilled(a + ImVec2(0, PX(2)), b + ImVec2(0, PX(3)), Col(0x000000, 0.45f), r);
+    if (p.HasSound())
+        GradRect(dl, a, b, local ? Mix(kPadLoadedTop, 0x4a3e5c, 0.6f) : kPadLoadedTop, local ? Mix(kPadLoadedBottom, 0x352d42, 0.6f) : kPadLoadedBottom, r);
+    else
+        GradRect(dl, a, b, kPadTop, kPadBottom, r);
+    if (hovered) dl->AddRectFilled(a, b, Col(0xffffff, 0.035f), r);
+    if (flash > 0)
+    {
+        // the hit: light blue from the middle
+        const ImVec2 c = (a + b) * 0.5f;
+        dl->AddRectFilled(a, b, Col(kAccent, 0.18f * flash), r);
+        for (int k = 4; k >= 1; --k) dl->AddCircleFilled(c, size * 0.14f * float(k), Col(0xbfe3ff, 0.09f * flash), 32);
+    }
+    dl->AddRect(a, b, selected ? Col(kAccent, 0.95f) : Col(0x000000, 0.75f), r, 0, selected ? PX(2) : 1.0f);
+    dl->AddLine(ImVec2(x + r, y + 1.5f), ImVec2(x + size - r, y + 1.5f), Col(0xffffff, 0.08f));
+
+    // LED, number, key
+    const bool playing = playhead >= 0;
+    const ImVec2 led(x + size - PX(11), y + PX(11));
+    const uint32_t ledColor = local ? kLocalColor : kAccent;
+    if (playing || flash > 0)
+    {
+        dl->AddCircleFilled(led, PX(6), Col(ledColor, 0.25f));
+        dl->AddCircleFilled(led, PX(3), Col(ledColor));
+    }
+    else
+        dl->AddCircleFilled(led, PX(3), p.HasSound() ? Col(ledColor, 0.35f) : Col(0x1b1d20));
+    Engrave(x + PX(9), y + PX(6), PadName(pad).c_str());
+    const char key[2] = {kPadKeyNames[index], 0};
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + PX(9), y + size - PX(8) - m_fontLabel->FontSize), Col(kDimColor), key);
+    const std::string note = NoteName(p.note);
+    const float nw = TextWidth(m_fontLabel, note.c_str());
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + size - PX(9) - nw, y + size - PX(8) - m_fontLabel->FontSize), Col(kDimColor),
+                note.c_str());
+
+    // the sound
+    if (p.HasSound())
+    {
+        const std::string title = SoundTitle(p);
+        const float ty = y + size * 0.5f - m_fontSmall->FontSize;
+        TextClipped(m_fontSmall, x + PX(9), ty, size - PX(18), local ? 0xe2d4ff : kTextColor, title);
+        std::string sub;
+        if (m_v)
+            if (const auto it = m_v->sounds.find(p.assetId); it != m_v->sounds.end() && it->second.state != CloudSession::SoundState::Ready)
+                sub = it->second.state == CloudSession::SoundState::Loading ? "loading..." : (it->second.needsSignIn ? "sign in" : "failed");
+        if (sub.empty())
+        {
+            if (const SoundInfo* s = m_plugin.Info(p.assetId); s && !s->unavailable.empty()) sub = "unavailable";
+            else if (p.sync != SyncMode::Off) sub = std::string("sync ") + kSyncNames[int(p.sync)];
+            else if (p.mode != PadMode::OneShot) sub = kModeNames[int(p.mode)];
+        }
+        if (!sub.empty())
+            TextClipped(m_fontLabel, x + PX(9), ty + m_fontSmall->FontSize + PX(2), size - PX(18),
+                        sub == "failed" || sub == "unavailable" || sub == "sign in" ? kWarnColor : kDimColor, sub);
+    }
+    // where it plays
+    if (playing && p.HasSound())
+    {
+        const float bw = size - PX(18);
+        dl->AddRectFilled(ImVec2(x + PX(9), y + size - PX(5)), ImVec2(x + PX(9) + bw, y + size - PX(3)), Col(0x000000, 0.4f));
+        dl->AddRectFilled(ImVec2(x + PX(9), y + size - PX(5)), ImVec2(x + PX(9) + bw * std::clamp(playhead, 0.0f, 1.0f), y + size - PX(3)),
+                          Col(ledColor, 0.9f));
+    }
+}
+
+// =====================================================================================
+// the panel: the selected pad's sound
+// =====================================================================================
+
+void EditorUi::DrawPanel(float x, float y, float w, float h)
+{
+    Chassis(x, y, w, h);
+    const int pad = m_plugin.SelectedPad();
+    const Pad& p = m_plugin.Kit().pads[size_t(pad)];
+    const float m = PX(12);
+    float cy = y + m;
+    const float iw = w - m * 2;
+    const float ix = x + m;
+
+    DrawLcd(ix, cy, iw, PX(92));
+    cy += PX(92) + PX(8);
+    DrawWaveform(ix, cy, iw, PX(96));
+    cy += PX(96) + PX(8);
+
+    // load / clear / page
+    const float bh = PX(26);
+    float bx = ix;
+    if (Button("load", "Load file...", bx, cy, PX(92), bh))
+    {
+        m_pick = Pick::AudioFiles;
+        m_pickPad = pad;
+    }
+    ImGui::SetItemTooltip("Put audio files from this computer on this pad (and the ones after it). You can also drop files on the pads.");
+    bx += PX(98);
+    if (Button("clear", "Clear", bx, cy, PX(60), bh, false, p.HasSound())) m_plugin.ClearPad(pad);
+    bx += PX(66);
+    if (p.HasSound() && !p.IsLocalFile())
+        if (Button("page", "Sound page", bx, cy, PX(90), bh)) platform::OpenUrl(CloudSession::SoundPageUrl(p.assetId).c_str());
+    cy += bh + PX(10);
+
+    // note and mode
+    Engrave(ix, cy, "NOTE");
+    Engrave(ix + PX(150), cy, "MODE");
+    cy += m_fontLabel->FontSize + PX(3);
+    const float rowH = PX(28);
+    if (Button("note-", "-", ix, cy, PX(24), rowH)) m_plugin.EditPad(pad, [](Pad& q) { q.note = std::max(0, q.note - 1); });
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        GradRect(dl, ImVec2(ix + PX(26), cy), ImVec2(ix + PX(76), cy + rowH), kLcdTop, kLcdBottom, PX(4));
+        const std::string n = m_learn ? std::string("...") : NoteName(p.note);
+        const float nw = TextWidth(m_fontRegular, n.c_str());
+        dl->AddText(m_fontRegular, m_fontRegular->FontSize, ImVec2(ix + PX(51) - nw * 0.5f, cy + (rowH - m_fontRegular->FontSize) * 0.5f),
+                    Col(kLcdText), n.c_str());
+    }
+    if (Button("note+", "+", ix + PX(78), cy, PX(24), rowH)) m_plugin.EditPad(pad, [](Pad& q) { q.note = std::min(127, q.note + 1); });
+    if (Button("learn", "Learn", ix + PX(106), cy, PX(38), rowH, m_learn))
+    {
+        m_learn = !m_learn;
+        m_learnSeen = m_plugin.GetEngine().LastNote();
+    }
+    ImGui::SetItemTooltip("Play a note on your MIDI keyboard to set this pad's note.");
+    if (m_learn && m_plugin.GetEngine().LastNote() != m_learnSeen)
+    {
+        const int note = int(m_plugin.GetEngine().LastNote() & 0xFF);
+        m_plugin.EditPad(pad, [note](Pad& q) { q.note = note; });
+        m_learn = false;
+    }
+    const int mode = Segmented("mode", kModeNames, 4, int(p.mode), ix + PX(150), cy, iw - PX(150), rowH);
+    if (mode >= 0) m_plugin.EditPad(pad, [mode](Pad& q) { q.mode = PadMode(mode); });
+    cy += rowH + PX(10);
+
+    // choke and velocity curve
+    Engrave(ix, cy, "CHOKE GROUP");
+    cy += m_fontLabel->FontSize + PX(3);
+    {
+        const char* chokes[] = {"Off", "1", "2", "3", "4", "5", "6", "7", "8"};
+        const int c = Segmented("choke", chokes, 9, std::min(p.choke, 8), ix, cy, iw, PX(24));
+        if (c >= 0) m_plugin.EditPad(pad, [c](Pad& q) { q.choke = c; });
+        ImGui::SetItemTooltip("Pads in one group cut each other off, like open and closed hi-hats.");
+    }
+    cy += PX(24) + PX(10);
+
+    // level, pan, tune, velocity
+    const float kd = PX(36);
+    const float kw = iw / 4;
+    PadKnob("##gain", "LEVEL", ix, cy, kw, kd, p.gainDb, 0, GainToNorm, NormToGain, [](Pad& q, float v) { q.gainDb = v; },
+            p.gainDb <= -59.9f ? std::string("-inf") : Fmt("%+.1f dB", p.gainDb));
+    PadKnob("##pan", "PAN", ix + kw, cy, kw, kd, p.pan, 0, PanToNorm, NormToPan, [](Pad& q, float v) { q.pan = v; },
+            std::fabs(p.pan) < 0.005f ? std::string("C") : Fmt(p.pan < 0 ? "L%.0f" : "R%.0f", std::fabs(p.pan) * 100));
+    PadKnob("##tune", "TUNE", ix + kw * 2, cy, kw, kd, p.tune, 0, TuneToNorm, NormToTune, [](Pad& q, float v) { q.tune = v; },
+            Fmt("%+.1f st", p.tune));
+    PadKnob("##vel", "VELOCITY", ix + kw * 3, cy, kw, kd, p.velocity, 1, Same, Same, [](Pad& q, float v) { q.velocity = v; },
+            Fmt("%.0f%%", p.velocity * 100));
+    cy += KnobCellHeight(kd) + PX(8);
+
+    // tempo sync
+    Engrave(ix, cy, "TEMPO SYNC");
+    cy += m_fontLabel->FontSize + PX(3);
+    const int sync = Segmented("sync", kSyncNames, 4, int(p.sync), ix, cy, iw, PX(26));
+    if (sync >= 0) m_plugin.EditPad(pad, [sync](Pad& q) { q.sync = SyncMode(sync); });
+    cy += PX(26) + PX(4);
+    {
+        std::string info;
+        const SoundInfo* s = p.HasSound() ? m_plugin.Info(p.assetId) : nullptr;
+        const double bpm = m_plugin.EffectiveBpm();
+        if (!p.HasSound())
+            info = "";
+        else if (!s || s->bpm <= 0)
+            info = "The sound's tempo is not known: it plays at its own speed.";
+        else if (p.sync == SyncMode::Off)
+            info = Fmt("%.1f BPM, plays at its own speed.", s->bpm);
+        else
+        {
+            info = Fmt("%.1f", s->bpm) + Fmt(" BPM -> %.1f BPM", bpm);
+            info += p.sync == SyncMode::Pitch ? Fmt(", %.2fx speed", bpm / s->bpm) : Fmt(", %.2fx length", s->bpm / bpm);
+            if (p.sync == SyncMode::Slice)
+                if (const int n = m_plugin.SliceCount(p.assetId); n > 0) info += ", " + std::to_string(n) + " slices";
+        }
+        TextClipped(m_fontSmall, ix, cy, iw, kDimColor, info);
+    }
+    cy += m_fontSmall->FontSize + PX(10);
+
+    // envelope
+    Engrave(ix, cy, "ENVELOPE");
+    cy += m_fontLabel->FontSize + PX(3);
+    const float envH = std::max(PX(40), y + h - m - cy - KnobCellHeight(PX(32)) - PX(8));
+    DrawEnvelope(ix, cy, iw, envH);
+    cy += envH + PX(8);
+    const float ed = PX(32);
+    PadKnob("##att", "ATTACK", ix, cy, kw, ed, p.attack, 0, TimeToNorm, NormToTime, [](Pad& q, float v) { q.attack = v; }, TimeText(p.attack));
+    PadKnob("##dec", "DECAY", ix + kw, cy, kw, ed, p.decay, 0.3f, TimeToNorm, NormToTime, [](Pad& q, float v) { q.decay = v; }, TimeText(p.decay));
+    PadKnob("##sus", "SUSTAIN", ix + kw * 2, cy, kw, ed, p.sustain, 1, Same, Same, [](Pad& q, float v) { q.sustain = std::round(v * 100) / 100; },
+            Fmt("%.0f%%", p.sustain * 100));
+    PadKnob("##rel", "RELEASE", ix + kw * 3, cy, kw, ed, p.release, 0.05f, TimeToNorm, NormToTime, [](Pad& q, float v) { q.release = v; },
+            TimeText(p.release));
+}
+
+void EditorUi::DrawLcd(float x, float y, float w, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    GradRect(dl, ImVec2(x, y), ImVec2(x + w, y + h), kLcdTop, kLcdBottom, PX(6));
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), Col(0x000000, 0.9f), PX(6));
+    dl->AddRectFilledMultiColor(ImVec2(x + 1, y + 1), ImVec2(x + w - 1, y + h * 0.45f), Col(0xffffff, 0.04f), Col(0xffffff, 0.04f), Col(0xffffff, 0),
+                                Col(0xffffff, 0));
+    const int pad = m_plugin.SelectedPad();
+    const Pad& p = m_plugin.Kit().pads[size_t(pad)];
+    const float m = PX(10);
+    std::string head = "PAD " + PadName(pad) + "  ·  " + NoteName(p.note) + "  ·  " + kModeNames[int(p.mode)];
+    for (auto& c : head) c = char(std::toupper(static_cast<unsigned char>(c)));
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + m, y + PX(8)), Col(kLcdText, 0.65f), head.c_str());
+    if (!p.HasSound())
+    {
+        dl->AddText(m_fontLcd, m_fontLcd->FontSize, ImVec2(x + m, y + PX(28)), Col(kLcdText, 0.5f), "Empty pad");
+        TextClipped(m_fontSmall, x + m, y + PX(52), w - m * 2, 0x5d8aa6,
+                    "Drag a sound from the browser, drop files here, or double-click a sound in the list.");
+        return;
+    }
+    const SoundInfo* s = m_plugin.Info(p.assetId);
+    TextClipped(m_fontLcd, x + m, y + PX(26), w - m * 2, kLcdText, SoundTitle(p));
+    std::string by;
+    if (p.IsLocalFile())
+        by = p.assetId.substr(5);
+    else if (s)
+        by = s->packTitle.empty() ? s->publisher : s->publisher.empty() ? s->packTitle : s->packTitle + "  ·  " + s->publisher;
+    TextClipped(m_fontSmall, x + m, y + PX(48), w - m * 2, 0x6fa7c8, by);
+    std::string line;
+    auto add = [&](const std::string& t) {
+        if (t.empty()) return;
+        if (!line.empty()) line += "  ·  ";
+        line += t;
+    };
+    if (s)
+    {
+        add(s->sampleType == "loop" ? "Loop" : s->sampleType == "one_shot" ? "One-shot" : "");
+        if (s->bpm > 0) add(Fmt("%.0f BPM", s->bpm));
+        add(s->key);
+    }
+    if (const AudioPtr a = m_plugin.Sound(p.assetId))
+    {
+        add(Duration(int64_t(a->Seconds() * 1000)));
+        add(Fmt("%.0f Hz", a->sampleRate) + (a->Channels() > 1 ? ", stereo" : ", mono"));
+    }
+    uint32_t statusColor = 0x6fa7c8;
+    if (m_v)
+        if (const auto it = m_v->sounds.find(p.assetId); it != m_v->sounds.end() && it->second.state != CloudSession::SoundState::Ready)
+        {
+            line = it->second.message;
+            statusColor = it->second.state == CloudSession::SoundState::Failed ? kWarnColor : 0x6fa7c8;
+        }
+    if (s && !s->unavailable.empty())
+    {
+        line = s->unavailable == "sign_in" ? "Sign in to play this sound." : s->unavailable == "missing" ? "The file is not there any more."
+                                                                                                        : "This sound is not available any more.";
+        statusColor = kWarnColor;
+    }
+    TextClipped(m_fontSmall, x + m, y + PX(68), w - m * 2, statusColor, line);
+}
+
+void EditorUi::DrawWaveform(float x, float y, float w, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    Well(x, y, w, h, 6);
+    const int pad = m_plugin.SelectedPad();
+    const Pad& p = m_plugin.Kit().pads[size_t(pad)];
+    const ImVec2 a(x + PX(4), y + PX(4)), b(x + w - PX(4), y + h - PX(4));
+    const float ww = b.x - a.x, mid = (a.y + b.y) * 0.5f, amp = (b.y - a.y) * 0.5f;
+    dl->AddLine(ImVec2(a.x, mid), ImVec2(b.x, mid), Col(0xffffff, 0.06f));
+    const std::vector<float>& peaks = p.HasSound() ? Peaks(p.assetId) : std::vector<float>();
+    if (peaks.empty())
+    {
+        const char* t = p.HasSound() ? "Loading the sound..." : "No sound";
+        const float tw = TextWidth(m_fontSmall, t);
+        dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + (w - tw) * 0.5f, mid - m_fontSmall->FontSize * 0.5f), Col(kDimColor), t);
+        return;
+    }
+    const size_t bins = peaks.size() / 2;
+    const float xs = a.x + ww * p.start, xe = a.x + ww * p.end;
+    const uint32_t wave = p.IsLocalFile() ? kLocalColor : kAccent;
+    const int cols = std::max(1, int(ww));
+    for (int c = 0; c < cols; ++c)
+    {
+        const size_t bi = std::min(bins - 1, size_t(float(c) / float(cols) * float(bins)));
+        const float lo = peaks[bi * 2], hi = peaks[bi * 2 + 1];
+        const float px = a.x + float(c);
+        const bool in = px >= xs && px <= xe;
+        dl->AddLine(ImVec2(px + 0.5f, mid - hi * amp), ImVec2(px + 0.5f, mid - lo * amp + 1), Col(wave, in ? 0.85f : 0.25f));
+    }
+    // markers: drag to cut the sound
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetCursorScreenPos(a);
+    ImGui::InvisibleButton("##wave", ImVec2(ww, b.y - a.y));
+    const float mx = io.MousePos.x;
+    if (ImGui::IsItemActivated()) m_dragMarker = std::fabs(mx - xs) <= std::fabs(mx - xe) ? 0 : 1;
+    if (ImGui::IsItemActive() && m_dragMarker >= 0)
+    {
+        const float f = std::clamp((mx - a.x) / ww, 0.0f, 1.0f);
+        const int which = m_dragMarker;
+        m_plugin.EditPad(pad, [which, f](Pad& q) {
+            if (which == 0)
+                q.start = std::min(f, q.end - 0.002f);
+            else
+                q.end = std::max(f, q.start + 0.002f);
+        });
+    }
+    if (ImGui::IsItemDeactivated() && m_dragMarker >= 0)
+    {
+        m_dragMarker = -1;
+        m_plugin.PreviewPad(pad);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    ImGui::SetItemTooltip("Drag the start and end markers to cut the sound.");
+    for (int k = 0; k < 2; ++k)
+    {
+        const float px = k == 0 ? xs : xe;
+        dl->AddLine(ImVec2(px, a.y), ImVec2(px, b.y), Col(kTextColor, 0.9f), PX(1.5f));
+        const float d = k == 0 ? 1.0f : -1.0f;
+        dl->AddTriangleFilled(ImVec2(px, a.y), ImVec2(px + d * PX(7), a.y), ImVec2(px, a.y + PX(7)), Col(kTextColor));
+    }
+    const float ph = m_plugin.GetEngine().Playhead(pad);
+    if (ph >= 0) dl->AddLine(ImVec2(a.x + ww * ph, a.y), ImVec2(a.x + ww * ph, b.y), Col(0xffffff, 0.8f));
+}
+
+void EditorUi::DrawEnvelope(float x, float y, float w, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    Well(x, y, w, h, 6);
+    const Pad& p = m_plugin.Kit().pads[size_t(m_plugin.SelectedPad())];
+    const float hold = 0.25f;
+    const float total = std::max(0.2f, p.attack + p.decay + hold + p.release);
+    const ImVec2 a(x + PX(8), y + PX(6)), b(x + w - PX(8), y + h - PX(6));
+    const float tw = b.x - a.x, th = b.y - a.y;
+    auto pt = [&](float t, float v) { return ImVec2(a.x + tw * (t / total), b.y - th * v); };
+    std::vector<ImVec2> pts;
+    pts.push_back(pt(0, 0));
+    pts.push_back(pt(p.attack, 1));
+    const int n = 24;
+    for (int i = 1; i <= n; ++i)
+    {
+        const float t = p.decay * float(i) / float(n);
+        const float tau = std::max(1e-4f, p.decay / 4.0f);
+        pts.push_back(pt(p.attack + t, p.sustain + (1 - p.sustain) * std::exp(-t / tau)));
+    }
+    pts.push_back(pt(p.attack + p.decay + hold, p.sustain));
+    pts.push_back(pt(total, 0));
+    for (size_t i = 1; i < pts.size(); ++i)
+    {
+        const ImVec2 q0 = pts[i - 1], q1 = pts[i];
+        dl->AddQuadFilled(ImVec2(q0.x, b.y), q0, q1, ImVec2(q1.x, b.y), Col(kAccent, 0.10f));
+    }
+    dl->AddPolyline(pts.data(), int(pts.size()), Col(kAccent), 0, PX(1.8f));
+    if (p.PlaysToEnd())
+    {
+        const char* t = "plays to the end: release after the sound";
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + PX(10), y + h - PX(6) - m_fontLabel->FontSize), Col(kDimColor), t);
+    }
+}
+
+// =====================================================================================
+// the browser
+// =====================================================================================
+
+void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float w, float h)
+{
+    Chassis(x, y, w, h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float m = PX(12);
+    const float ix = x + m, iw = w - m * 2;
+    float cy = y + PX(10);
+    Engrave(ix, cy, "SOUNDS FROM SAMPLE.CLOUD");
+    if (v.total >= 0)
+    {
+        const std::string t = std::to_string(v.total) + " found";
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(ix + iw - TextWidth(m_fontLabel, t.c_str()), cy), Col(kDimColor), t.c_str());
+    }
+    cy += m_fontLabel->FontSize + PX(6);
+
+    // signing in: the code to confirm on the site
+    if (v.account == CloudSession::Account::SigningIn)
+    {
+        const float ch = PX(92);
+        GradRect(dl, ImVec2(ix, cy), ImVec2(ix + iw, cy + ch), kLcdTop, kLcdBottom, PX(6));
+        dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(ix + PX(10), cy + PX(8)), Col(0x6fa7c8), "Confirm this code on sample.cloud:");
+        dl->AddText(m_fontTitle, m_fontTitle->FontSize, ImVec2(ix + PX(10), cy + PX(28)), Col(kLcdText),
+                    v.userCode.empty() ? "..." : v.userCode.c_str());
+        if (!v.verificationUrl.empty() && Button("openverify", "Open page", ix + iw - PX(100), cy + PX(26), PX(90), PX(28)))
+            platform::OpenUrl(v.verificationUrl.c_str());
+        TextClipped(m_fontSmall, ix + PX(10), cy + ch - PX(22), iw - PX(20), kDimColor, v.accountMessage);
+        cy += ch + PX(8);
+    }
+    else if (v.account == CloudSession::Account::SignedOut)
+    {
+        TextClipped(m_fontSmall, ix, cy, iw, kDimColor, "Sign in for the full-quality sounds; previews play without.");
+        cy += m_fontSmall->FontSize + PX(6);
+    }
+
+    // the terms, before the first download
+    if (v.termsNeeded)
+    {
+        const float th = PX(64);
+        dl->AddRectFilled(ImVec2(ix, cy), ImVec2(ix + iw, cy + th), Col(0x3a2f1a), PX(6));
+        TextClipped(m_fontSmall, ix + PX(8), cy + PX(6), iw - PX(16), kWarnColor, "Downloading sounds needs the sample.cloud terms.");
+        if (Button("terms_read", "Read", ix + PX(8), cy + PX(28), PX(60), PX(26))) platform::OpenUrl(v.termsUrl.c_str());
+        if (Button("terms_ok", "Accept", ix + PX(74), cy + PX(28), PX(70), PX(26), true)) m_plugin.Cloud().AcceptTerms();
+        if (Button("terms_no", "Decline", ix + PX(150), cy + PX(28), PX(70), PX(26))) m_plugin.Cloud().DeclineTerms();
+        cy += th + PX(8);
+    }
+
+    // search
+    ImGui::SetCursorScreenPos(ImVec2(ix, cy));
+    ImGui::SetNextItemWidth(iw);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(PX(8), PX(6)));
+    if (ImGui::InputTextWithHint("##q", "Search sounds", m_query, sizeof m_query)) m_queryChanged = ImGui::GetTime();
+    ImGui::PopStyleVar();
+    cy += PX(32) + PX(6);
+    const char* types[] = {"All", "One-shots", "Loops"};
+    const int cur = m_filters.sampleType == "one_shot" ? 1 : m_filters.sampleType == "loop" ? 2 : 0;
+    const int t = Segmented("types", types, 3, cur, ix, cy, iw, PX(26));
+    if (t >= 0 && t != cur)
+    {
+        m_filters.sampleType = t == 1 ? "one_shot" : t == 2 ? "loop" : "";
+        m_filters.q = m_query;
+        m_plugin.Cloud().Search(m_filters, false);
+    }
+    cy += PX(26) + PX(6);
+
+    // facets
+    auto facet = [&](const char* id, const char* any, const std::vector<CloudSession::Term>& terms, std::string& value, float fx, float fw) {
+        std::string label = any;
+        for (const auto& term : terms)
+            if (term.value == value) label = term.label;
+        ImGui::SetCursorScreenPos(ImVec2(fx, cy));
+        ImGui::SetNextItemWidth(fw);
+        ImGui::PushFont(m_fontSmall);
+        if (ImGui::BeginCombo(id, label.c_str(), ImGuiComboFlags_HeightLarge))
+        {
+            if (ImGui::Selectable(any, value.empty()))
+            {
+                value.clear();
+                m_filters.q = m_query;
+                m_plugin.Cloud().Search(m_filters, false);
+            }
+            for (size_t i = 0; i < terms.size(); ++i)
+            {
+                ImGui::PushID(int(i));
+                const auto& term = terms[i];
+                ImGui::Indent(float(term.depth) * PX(10) + 0.001f);
+                if (ImGui::Selectable(term.label.c_str(), term.value == value))
+                {
+                    value = term.value;
+                    m_filters.q = m_query;
+                    m_plugin.Cloud().Search(m_filters, false);
+                }
+                ImGui::Unindent(float(term.depth) * PX(10) + 0.001f);
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::PopFont();
+    };
+    const float fw = (iw - PX(8)) / 3;
+    facet("##inst", "Instrument", v.instrumentTerms, m_filters.instrument, ix, fw);
+    facet("##char", "Character", v.characterTerms, m_filters.character, ix + fw + PX(4), fw);
+    facet("##genre", "Genre", v.genreTerms, m_filters.genre, ix + (fw + PX(4)) * 2, fw);
+    cy += PX(30) + PX(6);
+
+    // results
+    const float listH = y + h - PX(10) - cy;
+    Well(ix, cy, iw, listH, 6);
+    ImGui::SetCursorScreenPos(ImVec2(ix + PX(2), cy + PX(2)));
+    ImGui::BeginChild("##results", ImVec2(iw - PX(4), listH - PX(4)), ImGuiChildFlags_None);
+    ImDrawList* cdl = ImGui::GetWindowDrawList();
+    const float rowH = PX(46);
+    const float rw = ImGui::GetContentRegionAvail().x;
+    if (!v.searchError.empty()) ImGui::TextColored(Col4(kRedColor), "%s", v.searchError.c_str());
+    if (v.searched && v.results.empty() && !v.searching) ImGui::TextDisabled("  Nothing found.");
+    const int selPad = m_plugin.SelectedPad();
+    for (size_t i = 0; i < v.results.size(); ++i)
+    {
+        const auto& a = v.results[i];
+        ImGui::PushID(a.id.c_str());
+        const ImVec2 rp = ImGui::GetCursorScreenPos();
+        const bool selected = m_selectedResult == a.id;
+        const bool previewing = v.previewId == a.id;
+        ImGui::InvisibleButton("##row", ImVec2(rw - PX(34), rowH));
+        const bool hovered = ImGui::IsItemHovered();
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+        {
+            m_selectedResult = a.id;
+            if (previewing)
+                m_plugin.StopAudition();
+            else
+                m_plugin.Audition(a.id, a.previewMp3Url);
+        }
+        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) AssignAsset(selPad, a);
+        if (ImGui::BeginDragDropSource())
+        {
+            ImGui::SetDragDropPayload("SCB_ASSET", a.id.data(), a.id.size());
+            ImGui::Text("%s", a.title.c_str());
+            ImGui::TextDisabled("Drop on a pad");
+            ImGui::EndDragDropSource();
+        }
+        ImGui::SetItemTooltip("Click to listen, double-click to put it on pad %s, or drag it onto a pad.", PadName(selPad).c_str());
+        if (selected || hovered)
+            cdl->AddRectFilled(rp, ImVec2(rp.x + rw, rp.y + rowH), Col(selected ? 0x1f3344 : 0x1d2023), PX(4));
+        // play / stop sign
+        const ImVec2 c(rp.x + PX(16), rp.y + rowH * 0.5f);
+        cdl->AddCircle(c, PX(10), Col(previewing ? kAccent : 0x4a5057), 24, PX(1.5f));
+        if (previewing)
+            cdl->AddRectFilled(ImVec2(c.x - PX(3.5f), c.y - PX(3.5f)), ImVec2(c.x + PX(3.5f), c.y + PX(3.5f)), Col(kAccent));
+        else
+            cdl->AddTriangleFilled(ImVec2(c.x - PX(3), c.y - PX(5)), ImVec2(c.x - PX(3), c.y + PX(5)), ImVec2(c.x + PX(5), c.y), Col(0xaab0b7));
+        const float tx = rp.x + PX(34);
+        const float tmax = rw - PX(34) - PX(40);
+        TextClipped(m_fontRegular, tx, rp.y + PX(5), tmax, kTextColor, a.title);
+        std::string sub;
+        auto add = [&](const std::string& s) {
+            if (s.empty()) return;
+            if (!sub.empty()) sub += "  ·  ";
+            sub += s;
+        };
+        add(a.sampleType == "loop" ? "Loop" : a.sampleType == "one_shot" ? "One-shot" : "");
+        if (a.bpm > 0) add(Fmt("%.0f BPM", a.bpm));
+        add(a.key);
+        add(Duration(a.durationMs));
+        add(a.pack ? a.pack->title : a.publisherName);
+        TextClipped(m_fontSmall, tx, rp.y + PX(25), tmax, kDimColor, sub);
+        // to the selected pad
+        ImGui::SetCursorScreenPos(ImVec2(rp.x + rw - PX(32), rp.y + PX(9)));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
+        if (ImGui::Button("##to", ImVec2(PX(28), PX(28)))) AssignAsset(selPad, a);
+        ImGui::PopStyleVar();
+        {
+            const ImVec2 bmin = ImGui::GetItemRectMin(), bmax = ImGui::GetItemRectMax();
+            const ImVec2 bc = (bmin + bmax) * 0.5f;
+            cdl->AddLine(ImVec2(bc.x - PX(6), bc.y), ImVec2(bc.x + PX(5), bc.y), Col(kTextColor), PX(1.6f));
+            cdl->AddTriangleFilled(ImVec2(bc.x + PX(1), bc.y - PX(4)), ImVec2(bc.x + PX(1), bc.y + PX(4)), ImVec2(bc.x + PX(6), bc.y), Col(kTextColor));
+        }
+        ImGui::SetItemTooltip("Put it on pad %s", PadName(selPad).c_str());
+        ImGui::SetCursorScreenPos(ImVec2(rp.x, rp.y + rowH + PX(2)));
+        ImGui::PopID();
+    }
+    if (v.searching) ImGui::TextDisabled("  Searching...");
+    else if (v.hasMore)
+    {
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + PX(6));
+        if (ImGui::Button("More", ImVec2(rw - PX(12), PX(28)))) m_plugin.Cloud().Search(m_filters, true);
+    }
+    ImGui::Dummy(ImVec2(1, PX(4)));
+    ImGui::EndChild();
+}
+
+// =====================================================================================
+// the effects
+// =====================================================================================
+
+void EditorUi::DrawFxView(float x, float y, float w, float h)
+{
+    const float gap = PX(10);
+    const float cw = (w - gap * 3) / 4, ch = (h - gap) / 2;
+    for (int s = 0; s < 4; ++s) DrawSlotCard(s, x + float(s) * (cw + gap), y, cw, ch);
+    DrawSlotCard(kMasterSlot, x, y + ch + gap, cw, ch);
+    DrawDelayCard(x + cw + gap, y + ch + gap, cw, ch);
+    DrawReverbCard(x + (cw + gap) * 2, y + ch + gap, cw, ch);
+    DrawCompCard(x + (cw + gap) * 3, y + ch + gap, cw, ch);
+}
+
+void EditorUi::DrawSlotCard(int slot, float x, float y, float w, float h)
+{
+    Chassis(x, y, w, h);
+    const float m = PX(10);
+    const float ix = x + m, iw = w - m * 2;
+    float cy = y + PX(9);
+    Engrave(ix, cy, kSlotTitles[slot]);
+    cy += m_fontLabel->FontSize + PX(5);
+    const FxType type = FxType(std::clamp(int(m_plugin.ParamValue(SlotTypeParam(slot)) + 0.5), 0, int(FxType::Count) - 1));
+    char id[16];
+    std::snprintf(id, sizeof id, "fxtype%d", slot);
+    const int sel = Segmented(id, kFxNames, 4, int(type), ix, cy, iw, PX(26));
+    if (sel >= 0 && sel != int(type))
+    {
+        m_plugin.ChangeParamFromUi(SlotTypeParam(slot), sel);
+        // each effect starts from its own defaults
+        for (int k = 0; k < 4; ++k) m_plugin.ChangeParamFromUi(SlotKnobParam(slot, k), FxKnobs(FxType(sel))[size_t(k)].def);
+    }
+    cy += PX(26) + PX(8);
+    const float kd = PX(34);
+    const float knobsH = KnobCellHeight(kd);
+    const float vizH = y + h - m - knobsH - PX(6) - cy;
+    DrawSlotViz(slot, type, ix, cy, iw, vizH);
+    cy += vizH + PX(6);
+    if (type == FxType::Off) return;
+    const auto& knobs = FxKnobs(type);
+    int count = 0;
+    for (const auto& k : knobs) count += k.name && *k.name ? 1 : 0;
+    const float kw = iw / float(std::max(count, 1));
+    int col = 0;
+    for (int k = 0; k < 4; ++k)
+    {
+        if (!knobs[size_t(k)].name || !*knobs[size_t(k)].name) continue;
+        const clap_id pid = SlotKnobParam(slot, k);
+        std::string label = knobs[size_t(k)].name;
+        for (auto& c : label) c = char(std::toupper(static_cast<unsigned char>(c)));
+        ParamKnob(pid, label.c_str(), ix + kw * float(col), cy, kw, kd, FxKnobText(type, k, float(m_plugin.ParamValue(pid))));
+        ++col;
+    }
+}
+
+void EditorUi::DrawSlotViz(int slot, FxType type, float x, float y, float w, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    GradRect(dl, ImVec2(x, y), ImVec2(x + w, y + h), kLcdTop, kLcdBottom, PX(6));
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), Col(0x000000, 0.9f), PX(6));
+    if (h < PX(10)) return;
+    dl->PushClipRect(ImVec2(x + 1, y + 1), ImVec2(x + w - 1, y + h - 1), true);
+    const float m = PX(8);
+    const ImVec2 a(x + m, y + m), b(x + w - m, y + h - m);
+    const float vw = b.x - a.x, vh = b.y - a.y, mid = (a.y + b.y) * 0.5f;
+    auto knob = [&](int k) { return float(m_plugin.ParamValue(SlotKnobParam(slot, k))); };
+    FxSlot& fx = m_plugin.GetEngine().Slot(slot);
+    const float level = std::clamp(fx.inputPeak.load(std::memory_order_relaxed), 0.0f, 1.0f);
+    const ImU32 line = Col(kLcdText), faint = Col(kLcdText, 0.18f);
+    std::vector<ImVec2> pts;
+    switch (type)
+    {
+    case FxType::Off:
+    {
+        dl->AddLine(ImVec2(a.x, mid), ImVec2(b.x, mid), faint);
+        const char* t = "No effect";
+        dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + (w - TextWidth(m_fontSmall, t)) * 0.5f, mid - m_fontSmall->FontSize - PX(4)),
+                    Col(kLcdText, 0.45f), t);
+        break;
+    }
+    case FxType::Distort:
+    {
+        // the transfer curve: input across, output up
+        const float drive = std::pow(10.0f, fxmap::DistortDriveDb(knob(0)) / 20.0f);
+        const float side = std::min(vw, vh);
+        const ImVec2 o(x + w * 0.5f, mid);
+        dl->AddLine(ImVec2(o.x - side * 0.5f, o.y), ImVec2(o.x + side * 0.5f, o.y), faint);
+        dl->AddLine(ImVec2(o.x, o.y - side * 0.5f), ImVec2(o.x, o.y + side * 0.5f), faint);
+        dl->AddLine(ImVec2(o.x - side * 0.5f, o.y + side * 0.5f), ImVec2(o.x + side * 0.5f, o.y - side * 0.5f), Col(kLcdText, 0.12f));
+        for (int i = 0; i <= 64; ++i)
+        {
+            const float in = -1.0f + 2.0f * float(i) / 64.0f;
+            const float out = std::tanh(drive * in + 0.08f * drive * in * in);
+            pts.push_back(ImVec2(o.x + in * side * 0.5f, o.y - out * side * 0.5f));
+        }
+        dl->AddPolyline(pts.data(), int(pts.size()), line, 0, PX(1.8f));
+        // the input level on the curve
+        const float out = std::tanh(drive * level + 0.08f * drive * level * level);
+        dl->AddCircleFilled(ImVec2(o.x + level * side * 0.5f, o.y - out * side * 0.5f), PX(3.5f), Col(0xffffff));
+        break;
+    }
+    case FxType::Crush:
+    {
+        // a sine through the crusher: fewer bits = coarser steps, lower rate = longer holds
+        const float bits = fxmap::CrushBits(knob(0));
+        const float levels = std::pow(2.0f, bits - 1.0f);
+        const float holds = std::clamp(256.0f * std::pow(2.0f, -8.0f * knob(1)), 3.0f, vw / PX(1.0f));
+        dl->AddLine(ImVec2(a.x, mid), ImVec2(b.x, mid), faint);
+        for (int i = 0; i <= 96; ++i)
+        {
+            const float t = float(i) / 96.0f;
+            pts.push_back(ImVec2(a.x + t * vw, mid - std::sin(t * 2 * kPi) * vh * 0.45f));
+        }
+        dl->AddPolyline(pts.data(), int(pts.size()), Col(kLcdText, 0.25f), 0, PX(1.0f));
+        pts.clear();
+        const int steps = int(holds);
+        for (int s = 0; s < steps; ++s)
+        {
+            const float t0 = float(s) / float(steps), t1 = float(s + 1) / float(steps);
+            float v = std::sin(t0 * 2 * kPi);
+            v = std::round(v * levels) / levels;
+            const float yv = mid - v * vh * 0.45f;
+            pts.push_back(ImVec2(a.x + t0 * vw, yv));
+            pts.push_back(ImVec2(a.x + t1 * vw, yv));
+        }
+        dl->AddPolyline(pts.data(), int(pts.size()), line, 0, PX(1.6f));
+        break;
+    }
+    case FxType::Flanger:
+    {
+        // the delay's sweep: the LFO over one cycle, the dot where it is now
+        const float depth = knob(1);
+        const float fb = fxmap::FlangerFeedback(knob(2));
+        dl->AddLine(ImVec2(a.x, mid), ImVec2(b.x, mid), faint);
+        for (int i = 0; i <= 96; ++i)
+        {
+            const float t = float(i) / 96.0f;
+            pts.push_back(ImVec2(a.x + t * vw, mid - std::sin(t * 2 * kPi) * vh * 0.45f * std::max(0.05f, depth)));
+        }
+        dl->AddPolyline(pts.data(), int(pts.size()), fb < 0 ? Col(kLocalColor) : line, 0, PX(1.8f));
+        const float ph = fx.lfoPhase.load(std::memory_order_relaxed);
+        const float px = a.x + ph * vw;
+        const float py = mid - std::sin(ph * 2 * kPi) * vh * 0.45f * std::max(0.05f, depth);
+        dl->AddLine(ImVec2(px, a.y), ImVec2(px, b.y), Col(kLcdText, 0.2f));
+        dl->AddCircleFilled(ImVec2(px, py), PX(4), Col(0xffffff));
+        const std::string t = Fmt("%.2f Hz", fxmap::FlangerRateHz(knob(0)));
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(a.x, a.y - PX(2)), Col(kLcdText, 0.6f), t.c_str());
+        break;
+    }
+    default: break;
+    }
+    // input level along the bottom
+    dl->AddRectFilled(ImVec2(x + PX(3), y + h - PX(4)), ImVec2(x + PX(3) + (w - PX(6)) * level, y + h - PX(2)), Col(kAccent, 0.7f));
+    dl->PopClipRect();
+}
+
+void EditorUi::DrawDelayCard(float x, float y, float w, float h)
+{
+    Chassis(x, y, w, h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float m = PX(10);
+    const float ix = x + m, iw = w - m * 2;
+    float cy = y + PX(9);
+    Engrave(ix, cy, "DELAY");
+    const int div = int(m_plugin.ParamValue(kParamDelayTime) + 0.5);
+    const double beats = fxmap::DelayBeats(div);
+    const double ms = beats * 60000.0 / m_plugin.EffectiveBpm();
+    const std::string info = std::string(fxmap::DelayDivisionName(div)) + Fmt("  ·  %.0f ms", ms);
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(ix + iw - TextWidth(m_fontLabel, info.c_str()), cy), Col(kDimColor), info.c_str());
+    cy += m_fontLabel->FontSize + PX(8);
+    const float kd = PX(34);
+    const float knobsH = KnobCellHeight(kd);
+    const float vizH = y + h - m - knobsH - PX(6) - cy;
+    // the echoes over two bars of the tempo
+    GradRect(dl, ImVec2(ix, cy), ImVec2(ix + iw, cy + vizH), kLcdTop, kLcdBottom, PX(6));
+    dl->AddRect(ImVec2(ix, cy), ImVec2(ix + iw, cy + vizH), Col(0x000000, 0.9f), PX(6));
+    {
+        const float fb = fxmap::DelayFeedback(float(m_plugin.ParamValue(kParamDelayFeedback)));
+        const float mix = float(m_plugin.ParamValue(kParamDelayMix));
+        float dry = 1, wet = 0;
+        fxmap::MixGains(mix, dry, wet);
+        const float span = 8.0f; // beats shown
+        const ImVec2 a(ix + PX(8), cy + PX(8)), b(ix + iw - PX(8), cy + vizH - PX(6));
+        for (int q = 0; q <= 8; ++q)
+        {
+            const float gx = a.x + (b.x - a.x) * float(q) / span;
+            dl->AddLine(ImVec2(gx, a.y), ImVec2(gx, b.y), Col(kLcdText, q % 4 == 0 ? 0.16f : 0.07f));
+        }
+        auto bar = [&](float t, float g, ImU32 c) {
+            const float bx = a.x + (b.x - a.x) * t / span;
+            dl->AddRectFilled(ImVec2(bx - PX(1.5f), b.y - (b.y - a.y) * std::clamp(g, 0.0f, 1.0f)), ImVec2(bx + PX(1.5f), b.y), c);
+        };
+        bar(0, dry, Col(kTextColor, 0.8f));
+        float g = wet;
+        for (int k = 1; k < 64; ++k)
+        {
+            const float t = float(beats) * float(k);
+            if (t > span || g < 0.01f) break;
+            bar(t, g, Col(kLcdText));
+            g *= fb;
+        }
+    }
+    cy += vizH + PX(6);
+    const float kw = iw / 4;
+    ParamKnob(kParamDelayTime, "TIME", ix, cy, kw, kd, fxmap::DelayDivisionName(div));
+    ParamKnob(kParamDelayFeedback, "FEEDBACK", ix + kw, cy, kw, kd, ParamText(kParamDelayFeedback, m_plugin.ParamValue(kParamDelayFeedback)));
+    ParamKnob(kParamDelayTone, "TONE", ix + kw * 2, cy, kw, kd, ParamText(kParamDelayTone, m_plugin.ParamValue(kParamDelayTone)));
+    ParamKnob(kParamDelayMix, "MIX", ix + kw * 3, cy, kw, kd, ParamText(kParamDelayMix, m_plugin.ParamValue(kParamDelayMix)));
+}
+
+void EditorUi::DrawReverbCard(float x, float y, float w, float h)
+{
+    Chassis(x, y, w, h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float m = PX(10);
+    const float ix = x + m, iw = w - m * 2;
+    float cy = y + PX(9);
+    Engrave(ix, cy, "REVERB");
+    cy += m_fontLabel->FontSize + PX(8);
+    const float kd = PX(34);
+    const float knobsH = KnobCellHeight(kd);
+    const float vizH = y + h - m - knobsH - PX(6) - cy;
+    GradRect(dl, ImVec2(ix, cy), ImVec2(ix + iw, cy + vizH), kLcdTop, kLcdBottom, PX(6));
+    dl->AddRect(ImVec2(ix, cy), ImVec2(ix + iw, cy + vizH), Col(0x000000, 0.9f), PX(6));
+    {
+        // the tail: pre-delay, then a decay as long as the room is large, brighter with more tone
+        const float size = float(m_plugin.ParamValue(kParamReverbSize));
+        const float tone = float(m_plugin.ParamValue(kParamReverbTone));
+        const float pre = fxmap::ReverbPreDelayMs(float(m_plugin.ParamValue(kParamReverbPreDelay)));
+        const float mix = float(m_plugin.ParamValue(kParamReverbMix));
+        float dry = 1, wet = 0;
+        fxmap::MixGains(mix, dry, wet);
+        const float span = 4000.0f; // ms shown
+        const float decay = 300.0f + 3500.0f * size * size;
+        const ImVec2 a(ix + PX(8), cy + PX(8)), b(ix + iw - PX(8), cy + vizH - PX(6));
+        const float tw = b.x - a.x, th = b.y - a.y;
+        dl->AddRectFilled(ImVec2(a.x, b.y - th * dry), ImVec2(a.x + PX(3), b.y), Col(kTextColor, 0.8f));
+        std::vector<ImVec2> pts;
+        const float x0 = a.x + tw * (pre / span);
+        pts.push_back(ImVec2(x0, b.y));
+        for (int i = 0; i <= 80; ++i)
+        {
+            const float t = span * float(i) / 80.0f;
+            const float g = wet * std::exp(-6.9f * t / decay);
+            const float px = x0 + tw * t / span;
+            if (px > b.x) break;
+            pts.push_back(ImVec2(px, b.y - th * g));
+        }
+        for (size_t i = 1; i < pts.size(); ++i)
+            dl->AddQuadFilled(ImVec2(pts[i - 1].x, b.y), pts[i - 1], pts[i], ImVec2(pts[i].x, b.y), Col(Mix(0x3d6a8a, kLcdText, tone), 0.35f));
+        dl->AddPolyline(pts.data(), int(pts.size()), Col(kLcdText), 0, PX(1.6f));
+        const std::string t = Fmt("%.1f s", decay / 1000.0);
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(b.x - TextWidth(m_fontLabel, t.c_str()), a.y - PX(2)), Col(kLcdText, 0.6f), t.c_str());
+    }
+    cy += vizH + PX(6);
+    const float kw = iw / 4;
+    ParamKnob(kParamReverbSize, "SIZE", ix, cy, kw, kd, ParamText(kParamReverbSize, m_plugin.ParamValue(kParamReverbSize)));
+    ParamKnob(kParamReverbTone, "TONE", ix + kw, cy, kw, kd, ParamText(kParamReverbTone, m_plugin.ParamValue(kParamReverbTone)));
+    ParamKnob(kParamReverbPreDelay, "PRE-DELAY", ix + kw * 2, cy, kw, kd, ParamText(kParamReverbPreDelay, m_plugin.ParamValue(kParamReverbPreDelay)));
+    ParamKnob(kParamReverbMix, "MIX", ix + kw * 3, cy, kw, kd, ParamText(kParamReverbMix, m_plugin.ParamValue(kParamReverbMix)));
+}
+
+void EditorUi::DrawCompCard(float x, float y, float w, float h)
+{
+    Chassis(x, y, w, h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float m = PX(10);
+    const float ix = x + m, iw = w - m * 2;
+    float cy = y + PX(9);
+    Compressor& comp = m_plugin.GetEngine().Comp();
+    const float ratioV = float(m_plugin.ParamValue(kParamCompRatio));
+    Engrave(ix, cy, fxmap::CompRatio(ratioV) <= 0 ? "LIMITER" : "COMPRESSOR");
+    const float gr = comp.reductionDb.load(std::memory_order_relaxed);
+    const std::string info = Fmt("GR %.1f dB", gr);
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(ix + iw - TextWidth(m_fontLabel, info.c_str()), cy), Col(gr > 0.5f ? kWarnColor : kDimColor),
+                info.c_str());
+    cy += m_fontLabel->FontSize + PX(8);
+    const float kd = PX(34);
+    const float knobsH = KnobCellHeight(kd);
+    const float vizH = y + h - m - knobsH - PX(6) - cy;
+    GradRect(dl, ImVec2(ix, cy), ImVec2(ix + iw, cy + vizH), kLcdTop, kLcdBottom, PX(6));
+    dl->AddRect(ImVec2(ix, cy), ImVec2(ix + iw, cy + vizH), Col(0x000000, 0.9f), PX(6));
+    {
+        // the curve (-48..0 dB in and out) and a gain reduction meter beside it
+        const float thr = fxmap::CompThresholdDb(float(m_plugin.ParamValue(kParamCompThreshold)));
+        const float ratio = fxmap::CompRatio(ratioV);
+        const float side = std::min(iw - PX(40), vizH - PX(16));
+        const ImVec2 a(ix + PX(10), cy + PX(8));
+        const ImVec2 b(a.x + side, a.y + side);
+        auto map = [&](float inDb, float outDb) {
+            return ImVec2(a.x + side * (inDb + 48.0f) / 48.0f, b.y - side * std::clamp((outDb + 48.0f) / 48.0f, 0.0f, 1.0f));
+        };
+        dl->AddRect(a, b, Col(kLcdText, 0.12f));
+        dl->AddLine(map(-48, -48), map(0, 0), Col(kLcdText, 0.12f));
+        const ImVec2 tp = map(thr, thr);
+        dl->AddLine(ImVec2(tp.x, a.y), ImVec2(tp.x, b.y), Col(kLcdText, 0.2f));
+        std::vector<ImVec2> pts;
+        for (int i = 0; i <= 64; ++i)
+        {
+            const float in = -48.0f + 48.0f * float(i) / 64.0f;
+            pts.push_back(map(in, CompCurve(in, thr, ratio)));
+        }
+        dl->AddPolyline(pts.data(), int(pts.size()), Col(kLcdText), 0, PX(1.8f));
+        const float inDb = std::clamp(comp.inputDb.load(std::memory_order_relaxed), -48.0f, 0.0f);
+        if (inDb > -47.5f) dl->AddCircleFilled(map(inDb, CompCurve(inDb, thr, ratio)), PX(3.5f), Col(0xffffff));
+        // gain reduction, from the top down (0..24 dB)
+        const float mx = ix + iw - PX(20), my = a.y, mh = side;
+        dl->AddRectFilled(ImVec2(mx, my), ImVec2(mx + PX(8), my + mh), Col(0x000000, 0.5f));
+        dl->AddRectFilled(ImVec2(mx, my), ImVec2(mx + PX(8), my + mh * std::clamp(gr / 24.0f, 0.0f, 1.0f)), Col(kWarnColor));
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(mx - PX(3), my + mh + PX(1)), Col(kLcdText, 0.5f), "GR");
+    }
+    cy += vizH + PX(6);
+    const float kw = iw / 4;
+    ParamKnob(kParamCompThreshold, "THRESHOLD", ix, cy, kw, kd, ParamText(kParamCompThreshold, m_plugin.ParamValue(kParamCompThreshold)));
+    ParamKnob(kParamCompRatio, "RATIO", ix + kw, cy, kw, kd, ParamText(kParamCompRatio, m_plugin.ParamValue(kParamCompRatio)));
+    ParamKnob(kParamCompRelease, "RELEASE", ix + kw * 2, cy, kw, kd, ParamText(kParamCompRelease, m_plugin.ParamValue(kParamCompRelease)));
+    ParamKnob(kParamCompMakeup, "MAKEUP", ix + kw * 3, cy, kw, kd, ParamText(kParamCompMakeup, m_plugin.ParamValue(kParamCompMakeup)));
+}
+
+// =====================================================================================
+// status, help
+// =====================================================================================
+
+void EditorUi::DrawStatus(const CloudSession::View& v, float x, float y, float w)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    std::string text;
+    uint32_t color = kDimColor;
+    if (ImGui::GetTime() - m_messageTime < 8.0 && !m_message.empty())
+    {
+        text = m_message;
+        color = kTextColor;
+    }
+    else if (!v.kitMessage.empty())
+    {
+        text = v.kitMessage;
+        color = kTextColor;
+    }
+    else if (!m_plugin.Status().empty())
+        text = m_plugin.Status();
+    else if (!v.accountMessage.empty() && v.account != CloudSession::Account::SigningIn)
+        text = v.accountMessage;
+    else
+        text = "Play the pads with the mouse, the keys Z-V, A-F, Q-R, 1-4, or MIDI notes. Drag sounds and files onto pads.";
+    TextClipped(m_fontSmall, x + PX(4), y + PX(5), w * 0.8f, color, text);
+    const std::string right = std::string(SCBEATS_NAME " " SCBEATS_VERSION);
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + w - TextWidth(m_fontLabel, right.c_str()) - PX(4), y + PX(7)), Col(kDimColor),
+                right.c_str());
+}
+
+void EditorUi::DrawHelp()
+{
+    if (m_helpOpen)
+    {
+        ImGui::OpenPopup("help");
+        m_helpOpen = false;
+    }
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(PX(520), 0));
+    if (!ImGui::BeginPopup("help")) return;
+    ImGui::PushTextWrapPos(PX(500));
+    ImGui::PushFont(m_fontTitle);
+    ImGui::Text("SampleCloud Beats");
+    ImGui::PopFont();
+    ImGui::TextDisabled("The pads of sample.cloud/pads as an instrument plugin.");
+    ImGui::Spacing();
+    ImGui::BulletText("Play: click a pad (higher on the pad is louder), the keys Z X C V / A S D F / Q W E R / 1 2 3 4, or MIDI notes. "
+                      "Bank A starts at note 36 (C2 here, C1 in some DAWs), the General MIDI kick; a note plays every pad set to it, in any bank.");
+    ImGui::BulletText("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "
+                      "or drag it onto a pad. Drop audio files from your computer on a pad: several fill the pads after it.");
+    ImGui::BulletText("Pads: drag a pad onto another to swap them, with Ctrl to copy. Right-click for more.");
+    ImGui::BulletText("Tempo sync: loops follow the host's tempo (Host) or the kit's own. Pitch speeds the loop up like a record; "
+                      "Slice and Stretch keep its pitch.");
+    ImGui::BulletText("FX: one effect per bank and one on the master, then delay, reverb and the compressor / limiter. "
+                      "Every knob is a host parameter you can automate.");
+    ImGui::BulletText("Kits open from sample.cloud and from files. Saving to sample.cloud needs kit routes in the public API, which are "
+                      "not there yet: kits are saved as files on this computer meanwhile.");
+    ImGui::Spacing();
+    if (ImGui::Button("sample.cloud/pads")) platform::OpenUrl("https://sample.cloud/pads");
+    ImGui::SameLine();
+    if (ImGui::Button("Source code")) platform::OpenUrl("https://github.com/agorka2000-droid/samplecloud-beats");
+    ImGui::PopTextWrapPos();
+    ImGui::EndPopup();
+}
+
+} // namespace scbeats

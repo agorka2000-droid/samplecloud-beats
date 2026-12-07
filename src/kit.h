@@ -1,0 +1,123 @@
+#pragma once
+// The kit: 4 banks x 16 pads, the same data the sample.cloud pads page keeps (KitDataSchema in the
+// SampleCloud repository, packages/core/src/catalog/kits.ts), so a kit saved here opens on the site
+// and the other way round.
+//
+// Pad numbering follows the MPC: pad 1 is bottom left, pad 16 top right. Default notes are
+// 36 + bank * 16 + pad index (bank A starts at C1 = 36, the GM kick).
+
+#include <nlohmann/json.hpp>
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <string>
+
+namespace scbeats
+{
+
+constexpr int kBanks = 4;
+constexpr int kPadsPerBank = 16;
+constexpr int kPads = kBanks * kPadsPerBank;
+constexpr double kMinBpm = 20.0, kMaxBpm = 300.0;
+
+enum class PadMode : uint8_t
+{
+    OneShot, ///< plays to the end, hits overlap
+    Mono,    ///< plays to the end, a new hit cuts the one before
+    Gate,    ///< stops on note off
+    Loop,    ///< loops between the markers until note off
+};
+
+/// How a loop with a known tempo follows the kit's tempo.
+enum class SyncMode : uint8_t
+{
+    Off,     ///< its own speed
+    Pitch,   ///< sped up or slowed down, the pitch moving with it, like a record
+    Slice,   ///< cut at its attacks, slices put on the new tempo's grid; pitch kept
+    Stretch, ///< time-stretched (WSOLA); pitch kept
+};
+
+struct Pad
+{
+    std::string assetId; ///< "ast_..."; empty = no sound. Local files: "file:<utf-8 path>"
+    int note = 36;
+    float gainDb = 0;   ///< -60..12
+    float pan = 0;      ///< -1..1
+    float tune = 0;     ///< semitones, -48..48
+    float attack = 0;   ///< seconds, 0..10
+    float decay = 0.3f;
+    float sustain = 1;  ///< 0..1
+    float release = 0.05f;
+    PadMode mode = PadMode::OneShot;
+    int choke = 0;      ///< 0 none, 1..16
+    float velocity = 1; ///< 0: every hit at full level; 1: level follows velocity
+    float start = 0;    ///< fraction of the sound
+    float end = 1;
+    SyncMode sync = SyncMode::Off;
+
+    bool HasSound() const { return !assetId.empty(); }
+    bool IsLocalFile() const { return assetId.rfind("file:", 0) == 0; }
+    /// One shots and mono play to the end; note off doesn't stop them.
+    bool PlaysToEnd() const { return mode == PadMode::OneShot || mode == PadMode::Mono; }
+};
+
+struct KitData
+{
+    float volume = 0.8f; ///< master level 0..1
+    double bpm = 120;    ///< the kit's tempo
+    std::array<Pad, kPads> pads;
+    /// Fields of the site's kit this plugin does not use (the sequencer pattern): kept as they
+    /// are, so saving here keeps them.
+    nlohmann::json extra = nlohmann::json::object();
+
+    Pad& At(int bank, int index) { return pads[size_t(bank * kPadsPerBank + index)]; }
+    const Pad& At(int bank, int index) const { return pads[size_t(bank * kPadsPerBank + index)]; }
+};
+
+Pad DefaultPad(int bank, int index);
+KitData EmptyKit();
+
+/// The site's KitData JSON. Local files go out as empty pads when forServer is set.
+nlohmann::json KitToJson(const KitData& kit, bool forServer);
+/// Reads the site's KitData; missing or invalid fields get their defaults.
+KitData KitFromJson(const nlohmann::json& j);
+
+/// What a pad's sound is: every field but the trigger note (moving and copying between pads).
+void CopySound(const Pad& from, Pad& to);
+
+const char* ModeKey(PadMode m);
+const char* SyncKey(SyncMode m);
+
+/// What the plugin knows about a sound (from the catalog or the kit's sound list).
+struct SoundInfo
+{
+    std::string title;
+    std::string packTitle;
+    std::string publisher;
+    std::string sampleType; ///< "loop", "one_shot" or empty
+    double bpm = 0;
+    std::string key;
+    int64_t durationMs = 0;
+    int64_t sizeBytes = 0;
+    std::string audioUrl;   ///< the site's web copy (FLAC), when known
+    std::string previewUrl; ///< MP3 preview
+    /// Why it can't be played: "", "sign_in", "unreleased", "removed", "missing" (local file gone).
+    std::string unavailable;
+};
+nlohmann::json SoundToJson(const SoundInfo& s);
+SoundInfo SoundFromJson(const nlohmann::json& j);
+
+/// Where the kit lives on sample.cloud.
+struct KitMeta
+{
+    std::string id; ///< "kit_..."; empty = not saved there
+    std::string title;
+    std::string visibility = "private"; ///< "private", "unlisted", "public"
+    bool editable = true;              ///< the user's own (or a new one)
+    std::string owner;                 ///< handle or name of the owner, for someone else's kit
+};
+
+std::string NoteName(int note);
+
+} // namespace scbeats

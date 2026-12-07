@@ -1,0 +1,22 @@
+#pragma once
+// OS services the editor needs. One implementation per platform (win32/editor_platform_win32.cpp;
+// editor_none.cpp elsewhere for now).
+
+#include <string>
+#include <vector>
+
+namespace scbeats::platform
+{
+
+/// Native "open files" dialog, modal to nativeParent (HWND / NSView* / X11 Window).
+/// filterName / patterns: "Audio files", {"*.wav", "*.flac"}. Returns UTF-8 paths; empty if cancelled.
+std::vector<std::string> PickFiles(void* nativeParent, const std::string& title, const std::string& filterName,
+                                   const std::vector<std::string>& patterns, bool multiple, const std::string& initialUtf8Folder);
+
+/// Shows a folder in the file manager; false if it is not there or could not be opened.
+bool OpenFolder(const std::string& utf8Path);
+
+/// Opens a URL in the default browser.
+void OpenUrl(const char* url);
+
+} // namespace scbeats::platform

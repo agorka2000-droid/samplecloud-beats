@@ -1,0 +1,173 @@
+#pragma once
+// Engine: the voices and the effect buses. It plays what the main thread publishes as a Program
+// (the 64 pads' settings and the sounds they play) and never allocates or frees on the audio
+// thread:
+//
+// - Programs go from the main thread to the audio thread through one atomic slot; the audio thread
+//   hands the one it stops using back through a small lock-free queue, and the main thread deletes
+//   it (CollectGarbage).
+// - Sounds are shared_ptr<const AudioBuffer>. The main thread keeps every sound a program may use
+//   alive (the plugin's sound registry) and frees one only when nobody else holds it, so a voice
+//   dropping its reference never frees memory on the audio thread.
+// - The editor's pad hits reach the audio thread through a lock-free command queue.
+//
+// Voices follow the site's Web Audio voice: buffer -> envelope x level x velocity -> pan -> bus.
+
+#include "audio_file.h"
+#include "fx.h"
+#include "kit.h"
+#include "params.h"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace scbeats
+{
+
+/// What the audio thread plays. Built on the main thread, read-only after Publish().
+struct Program
+{
+    std::array<Pad, kPads> pads;
+    /// What a hit of the pad plays: its sound, or the sound rendered at the kit's tempo.
+    std::array<AudioPtr, kPads> play;
+    /// The sound itself (the playhead is shown as a fraction of it).
+    std::array<AudioPtr, kPads> base;
+    /// The sound's own tempo, 0 if unknown.
+    std::array<double, kPads> soundBpm{};
+    /// The tempo `play` was rendered for, 0 when it is the sound itself.
+    std::array<double, kPads> renderedBpm{};
+    /// A sound being listened to in the browser.
+    AudioPtr audition;
+    uint32_t auditionSerial = 0;
+};
+
+/// Every effect setting, as the parameters hold them (0..1 knobs, indexes).
+struct FxSettings
+{
+    float volume = 0.8f;
+    FxType slotType[kSlots] = {};
+    float slotKnobs[kSlots][4] = {};
+    int delayDivision = 6;
+    float delayFeedback = 0.35f, delayTone = 0.6f, delayMix = 0;
+    float reverbSize = 0.5f, reverbTone = 0.6f, reverbPreDelay = 0.1f, reverbMix = 0;
+    float compThreshold = 1, compRatio = 0.35f, compRelease = 0.45f, compMakeup = 0;
+};
+
+class Engine
+{
+public:
+    Engine();
+    ~Engine();
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    // ---- main thread ----
+    /// Allocates for this sample rate and block size (plugin inactive).
+    void Prepare(double sampleRate, uint32_t maxFrames);
+    /// Hands a new program to the audio thread (it takes it at its next block).
+    void Publish(std::unique_ptr<Program> program);
+    /// Deletes programs the audio thread no longer uses. Call often.
+    void CollectGarbage();
+    /// The program published last (main thread's view); nullptr before the first.
+    const Program* Latest() const { return m_latest; }
+
+    // commands from the editor (main thread; reach the audio thread with its next block)
+    void PadDown(int pad, int velocity);
+    void PadUp(int pad);
+    /// Stops the pad's sounds quickly (before listening to a new cut).
+    void Hush(int pad);
+    void StopAll();
+    void PlayAudition(uint32_t serial);
+    void StopAudition();
+
+    // ---- audio thread ----
+    /// Starts a block: takes a newer program and the editor's commands, clears the buses.
+    void BeginBlock(uint32_t frames, double bpm);
+    /// Renders the voices for frames [from, to) of the block into the buses.
+    void RenderVoices(uint32_t from, uint32_t to);
+    /// A note from the host: every pad set to it, in any bank. velocity 0..127; 0 = note off.
+    void NoteOn(int key, int velocity);
+    void NoteOff(int key);
+    void AllNotesOff();
+    /// Runs the effects and writes the block.
+    void EndBlock(float* outL, float* outR, uint32_t frames, const FxSettings& fx, double bpm);
+    void ResetFx();
+
+    // ---- for the editor (any thread) ----
+    /// Hits of a pad so far (wraps): the editor flashes the pad when it changes.
+    uint32_t Hits(int pad) const { return m_hits[size_t(pad)].load(std::memory_order_relaxed); }
+    /// Where the newest voice of a pad is in its sound (0..1), -1 when none plays.
+    float Playhead(int pad) const { return m_playhead[size_t(pad)].load(std::memory_order_relaxed); }
+    /// The last note-on from the host: note | serial << 8.
+    uint32_t LastNote() const { return m_lastNote.load(std::memory_order_relaxed); }
+    float PeakL() { return m_peak[0].exchange(0, std::memory_order_relaxed); }
+    float PeakR() { return m_peak[1].exchange(0, std::memory_order_relaxed); }
+    FxSlot& Slot(int s) { return m_slots[size_t(s)]; }
+    Compressor& Comp() { return m_comp; }
+
+private:
+    struct Voice
+    {
+        bool active = false;
+        int pad = -1; ///< -1: the audition
+        AudioPtr buf;
+        double pos = 0;  ///< frames into buf
+        double from = 0, to = 0;
+        bool loop = false;
+        bool cutFade = false; ///< ends before the sound's end: fades over the last 4 ms
+        enum class Stage : uint8_t { Attack, Decay, Release } stage = Stage::Attack;
+        float env = 0, level = 0, attackStep = 0, decayCoef = 0, sustain = 1, releaseStep = 0;
+        uint64_t serial = 0;
+    };
+
+    struct Command
+    {
+        enum class Type : uint8_t { PadDown, PadUp, Hush, StopAll, Audition, StopAudition } type;
+        int pad;
+        int value;
+    };
+
+    void Trigger(int pad, int velocity);
+    void Untrigger(int pad);
+    void Release(Voice& v, float seconds);
+    Voice* FreeVoice();
+    double RateOf(const Voice& v) const;
+    bool PushCommand(const Command& c);
+
+    double m_sr = 48000;
+    uint32_t m_maxFrames = 0;
+    double m_bpm = 120;
+
+    std::atomic<Program*> m_pending{nullptr};
+    Program* m_current = nullptr; ///< audio thread's
+    Program* m_latest = nullptr;  ///< main thread's view of what it published
+    static constexpr size_t kRetired = 64;
+    std::array<std::atomic<Program*>, kRetired> m_retired{};
+    std::vector<Program*> m_unpublished; ///< main thread: replaced before the audio thread took them
+
+    static constexpr size_t kCommands = 512;
+    std::array<Command, kCommands> m_commands{};
+    std::atomic<size_t> m_cmdWrite{0}, m_cmdRead{0};
+
+    static constexpr int kVoices = 96;
+    std::array<Voice, kVoices> m_voices;
+    uint64_t m_serial = 0;
+
+    std::vector<float> m_bus[kBanks + 1][2]; ///< banks A-D, then the master input (audition)
+
+    std::array<FxSlot, kSlots> m_slots;
+    Delay m_delay;
+    Reverb m_reverb;
+    Compressor m_comp;
+    Smoothed m_volume;
+
+    std::array<std::atomic<uint32_t>, kPads> m_hits{};
+    std::array<std::atomic<float>, kPads> m_playhead{};
+    std::atomic<uint32_t> m_lastNote{0};
+    std::atomic<float> m_peak[2] = {};
+};
+
+} // namespace scbeats

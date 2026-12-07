@@ -1,0 +1,156 @@
+#pragma once
+// EditorUi: the Dear ImGui content of the plugin window, in the look of the site's pads page
+// (https://sample.cloud/pads): a metal chassis with the pads on the left, the selected pad's sound
+// in the middle and the sound browser on the right. The platform EditorWindow owns the ImGui
+// context and makes it current before calling in.
+
+#include "cloud_session.h"
+#include "kit.h"
+
+#include <clap/clap.h>
+
+#include <array>
+#include <map>
+#include <string>
+#include <vector>
+
+struct ImDrawList;
+struct ImFont;
+struct ImVec2;
+
+namespace scbeats
+{
+
+class BeatsPlugin;
+enum class FxType : int;
+
+class EditorUi
+{
+public:
+    EditorUi(BeatsPlugin& plugin, void* nativeWindow);
+
+    /// (Re)builds fonts and style for a DPI scale. Call with the context current, before a frame.
+    void SetupFontsAndStyle(float scale);
+    /// One ImGui frame (between NewFrame and Render).
+    void Frame();
+    /// Actions that run a native modal loop (file dialog). Call after the frame was rendered.
+    void RunDeferredActions();
+    /// Files dropped onto the window (UTF-8), at a point in window pixels.
+    void OnFilesDropped(const std::vector<std::string>& utf8Paths, float x, float y);
+
+private:
+    enum class View
+    {
+        Pads,
+        Fx,
+    };
+    enum class Pick
+    {
+        None,
+        AudioFiles,
+        KitFile,
+    };
+
+    // sections
+    void DrawTopBar(const CloudSession::View& v);
+    void DrawBpmBox(float x, float y, float h);
+    void DrawKitsMenu(const CloudSession::View& v);
+    void DrawDeck(float x, float y, float w, float h);
+    void DrawPads(float x, float y, float w, float h);
+    void DrawPad(int index, float x, float y, float size);
+    void DrawPanel(float x, float y, float w, float h);
+    void DrawLcd(float x, float y, float w, float h);
+    void DrawWaveform(float x, float y, float w, float h);
+    void DrawEnvelope(float x, float y, float w, float h);
+    void DrawBrowser(const CloudSession::View& v, float x, float y, float w, float h);
+    void DrawAccount(const CloudSession::View& v, float x, float y, float w);
+    void DrawFxView(float x, float y, float w, float h);
+    void DrawSlotCard(int slot, float x, float y, float w, float h);
+    void DrawSlotViz(int slot, FxType type, float x, float y, float w, float h);
+    void DrawDelayCard(float x, float y, float w, float h);
+    void DrawReverbCard(float x, float y, float w, float h);
+    void DrawCompCard(float x, float y, float w, float h);
+    void DrawStatus(const CloudSession::View& v, float x, float y, float w);
+    void DrawHelp();
+    void HandleKeys();
+
+    // widgets
+    /// A knob on a 0..1 value at (x, y) (top left of its cell, w wide); drag up/down (Shift: fine),
+    /// wheel, double-click resets to def. Returns true while it changes v.
+    bool KnobCore(const char* id, float& v, float def, float x, float y, float w, float diameter, const char* label,
+                  const std::string& valueText, bool* activated, bool* deactivated, bool lit = true);
+    float KnobCellHeight(float diameter) const;
+    /// A knob for a host parameter (with the host's gestures).
+    void ParamKnob(clap_id param, const char* label, float x, float y, float w, float diameter, const std::string& valueText, bool lit = true);
+    /// A knob for a field of the selected pad, mapped from 0..1 by toValue / fromValue.
+    void PadKnob(const char* id, const char* label, float x, float y, float w, float diameter, float value, float def, float (*toNorm)(float),
+                 float (*fromNorm)(float), void (*set)(Pad&, float), const std::string& valueText);
+    /// Buttons side by side; returns the index clicked, or -1.
+    int Segmented(const char* id, const char* const* labels, int count, int current, float x, float y, float w, float h);
+    bool Button(const char* id, const char* label, float x, float y, float w, float h, bool active = false, bool enabled = true);
+    /// An engraved section label.
+    void Engrave(float x, float y, const char* text);
+    void Well(float x, float y, float w, float h, float rounding = 6);
+    void Chassis(float x, float y, float w, float h);
+    float TextWidth(ImFont* f, const char* text) const;
+    void TextClipped(ImFont* f, float x, float y, float maxW, uint32_t color, const std::string& text);
+
+    // helpers
+    const std::vector<float>& Peaks(const std::string& assetId);
+    std::string PadName(int pad) const;
+    std::string SoundTitle(const Pad& p) const;
+    int PadAt(float x, float y) const;
+    void AssignAsset(int pad, const samplecloud::Asset& a);
+    SoundInfo InfoFrom(const samplecloud::Asset& a) const;
+    void Tap();
+
+    BeatsPlugin& m_plugin;
+    void* m_native;
+    float m_scale = 1.0f;
+    ImFont* m_fontRegular = nullptr;
+    ImFont* m_fontSmall = nullptr;
+    ImFont* m_fontTitle = nullptr;
+    ImFont* m_fontLabel = nullptr;
+    ImFont* m_fontLcd = nullptr;
+
+    View m_view = View::Pads;
+    Pick m_pick = Pick::None;
+    int m_pickPad = 0;
+
+    // pads
+    std::array<uint32_t, kPads> m_seenHits{};
+    std::array<double, kPads> m_flash{}; ///< time of the last hit seen
+    std::array<float, 4 * kPadsPerBank> m_padRects{}; ///< this bank's pads: x, y, size per pad (last frame)
+    float m_padRectsValid = false;
+    int m_mouseHeldPad = -1;
+    std::array<bool, kPadsPerBank> m_keyDown{};
+    bool m_learn = false;
+    uint32_t m_learnSeen = 0;
+
+    // waveform
+    std::map<std::string, std::vector<float>> m_peaks; ///< min/max pairs
+    int m_dragMarker = -1; ///< 0 start, 1 end
+
+    // browser
+    char m_query[128] = {};
+    CloudSession::SearchFilters m_filters;
+    bool m_searchedOnce = false;
+    double m_queryChanged = -1;
+    std::string m_selectedResult;
+
+    // top bar
+    char m_title[128] = {};
+    std::string m_titleFor; ///< the kit title m_title was filled from
+    bool m_titleEditing = false;
+    std::vector<double> m_taps;
+    double m_shareCopied = -10;
+    std::string m_message;
+    double m_messageTime = -10;
+    bool m_helpOpen = false;
+    float m_meter[2] = {0, 0};
+    double m_lastFrame = 0;
+    const CloudSession::View* m_v = nullptr; ///< during a frame
+    bool m_titleFocus = false;
+};
+
+} // namespace scbeats

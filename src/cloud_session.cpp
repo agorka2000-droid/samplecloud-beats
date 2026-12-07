@@ -1,0 +1,859 @@
+#include "cloud_session.h"
+
+#include "plugin_info.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+
+namespace scbeats
+{
+
+namespace sc = samplecloud;
+namespace fs = std::filesystem;
+
+// --- job threads ---------------------------------------------------------------------------------
+
+void LatestJobThread::Post(std::function<void()> job)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_quit) return;
+    m_pending = std::move(job);
+    if (!m_thread.joinable()) m_thread = std::thread([this] { Run(); });
+    m_cv.notify_one();
+}
+
+void LatestJobThread::Stop()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_quit = true;
+        m_pending = nullptr;
+        m_cv.notify_one();
+    }
+    if (m_thread.joinable()) m_thread.join();
+}
+
+void LatestJobThread::Run()
+{
+    for (;;)
+    {
+        std::function<void()> job;
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_cv.wait(lock, [this] { return m_quit || m_pending; });
+            if (m_quit) return;
+            job = std::move(m_pending);
+            m_pending = nullptr;
+        }
+        job();
+    }
+}
+
+void JobQueue::Post(std::function<void()> job)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_quit) return;
+    m_jobs.push_back(std::move(job));
+    if (!m_thread.joinable()) m_thread = std::thread([this] { Run(); });
+    m_cv.notify_one();
+}
+
+void JobQueue::Stop()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_quit = true;
+        m_jobs.clear();
+        m_cv.notify_one();
+    }
+    if (m_thread.joinable()) m_thread.join();
+}
+
+void JobQueue::Run()
+{
+    for (;;)
+    {
+        std::function<void()> job;
+        {
+            std::unique_lock<std::mutex> lock(m_mutex);
+            m_cv.wait(lock, [this] { return m_quit || !m_jobs.empty(); });
+            if (m_quit) return;
+            job = std::move(m_jobs.front());
+            m_jobs.pop_front();
+        }
+        job();
+    }
+}
+
+// --- helpers -------------------------------------------------------------------------------------
+
+namespace
+{
+std::shared_ptr<sc::Client> SharedClient()
+{
+    // One client per process while any instance uses it; it goes away with the last instance
+    // (not at DLL unload, where WinHTTP must not be shut down).
+    static std::mutex mutex;
+    static std::weak_ptr<sc::Client> weak;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (auto c = weak.lock()) return c;
+    sc::ClientConfig cfg;
+    if (const char* api = std::getenv("SAMPLECLOUD_API"); api && *api) cfg.apiBase = api; // development servers
+    cfg.clientId = SCBEATS_OAUTH_CLIENT_ID;
+    cfg.userAgent = "SampleCloudBeats/" SCBEATS_VERSION;
+    cfg.tokenStore = sc::MakeDefaultTokenStore(SCBEATS_TOKEN_STORE_NAME);
+    auto c = std::make_shared<sc::Client>(cfg);
+    weak = c;
+    return c;
+}
+
+std::shared_ptr<sc::HttpTransport> SharedTransport()
+{
+    static std::mutex mutex;
+    static std::weak_ptr<sc::HttpTransport> weak;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (auto t = weak.lock()) return t;
+    auto t = sc::MakeDefaultTransport();
+    weak = t;
+    return t;
+}
+
+std::string Friendly(const sc::Error& e)
+{
+    switch (e.kind)
+    {
+    case sc::Error::Kind::Network: return "Cannot reach sample.cloud (" + e.message + ")";
+    case sc::Error::Kind::NotSignedIn: return "Sign in to sample.cloud first";
+    case sc::Error::Kind::Cancelled: return "Cancelled";
+    default: break;
+    }
+    if (e.Is("not_available")) return "This sound is not available for download";
+    if (e.Is("revoked")) return "Access to this sound was revoked";
+    if (e.Is("library_locked")) return "The library folder is busy (another download is running)";
+    if (e.status == 404) return "Not found, or it is private";
+    return e.message.empty() ? e.ToString() : e.message;
+}
+
+bool SafeId(const std::string& id)
+{
+    if (id.empty() || id.size() > 64) return false;
+    for (unsigned char c : id)
+        if (!std::isalnum(c) && c != '_' && c != '-') return false;
+    return true;
+}
+
+fs::path DataFolder() { return sc::LocalLibrary::DefaultRoot().parent_path() / "Beats"; }
+
+std::string Lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return s;
+}
+
+/// Downloads a public URL to a file (through a .part file).
+bool DownloadTo(const std::string& url, const fs::path& file, std::string& error)
+{
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    fs::path part = file;
+    part += ".part";
+    {
+        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        if (!out)
+        {
+            error = "cannot write to the cache folder";
+            return false;
+        }
+        sc::HttpRequest rq;
+        rq.url = url;
+        rq.timeoutSeconds = 60;
+        auto resp = SharedTransport()->Execute(
+            rq,
+            [&](const char* data, size_t size) {
+                out.write(data, std::streamsize(size));
+                return bool(out);
+            },
+            nullptr);
+        if (!resp)
+        {
+            error = "cannot reach sample.cloud (" + resp.error().message + ")";
+            return false;
+        }
+        if (!resp->IsSuccess())
+        {
+            error = "the server answered " + std::to_string(resp->status);
+            return false;
+        }
+        if (!out)
+        {
+            error = "cannot write to the cache folder";
+            return false;
+        }
+    }
+    fs::rename(part, file, ec);
+    if (ec)
+    {
+        fs::remove(file, ec);
+        fs::rename(part, file, ec);
+    }
+    if (ec)
+    {
+        error = "cannot write to the cache folder";
+        return false;
+    }
+    return true;
+}
+
+/// A sound downloaded into the shared library before, if its file is still there.
+std::optional<fs::path> LibraryFile(const sc::LocalLibrary& lib, const std::string& assetId)
+{
+    const sc::TargetState* st = lib.Find(sc::Target::Asset(assetId));
+    if (!st) return std::nullopt;
+    for (const auto& [path, sha] : st->files)
+    {
+        if (!IsAudioFileName(path)) continue;
+        auto p = lib.FilePath(*st, path);
+        std::error_code ec;
+        if (p && fs::is_regular_file(*p, ec)) return *p;
+    }
+    return std::nullopt;
+}
+
+std::string KitInfoLine(const sc::KitSummary& k, bool mine)
+{
+    std::string who = mine ? k.visibility : "by " + (k.owner.handle.empty() ? k.owner.name : k.owner.handle);
+    return who + " \xC2\xB7 " + std::to_string(k.padCount) + " pads";
+}
+
+std::string FileNameFor(const std::string& title)
+{
+    std::string s;
+    for (unsigned char c : title)
+        s += (std::isalnum(c) || c == ' ' || c == '-' || c == '_' || c == '(' || c == ')' || c >= 0x80) ? char(c) : '_';
+    while (!s.empty() && (s.back() == ' ' || s.back() == '.')) s.pop_back();
+    if (s.empty()) s = "Untitled kit";
+    return s.substr(0, 80);
+}
+} // namespace
+
+// --- CloudSession --------------------------------------------------------------------------------
+
+CloudSession::CloudSession(std::function<void()> requestMainThread)
+    : m_client(SharedClient()), m_requestMainThread(std::move(requestMainThread))
+{
+    m_accountJobs.Post([this] { CheckAccount(); });
+}
+
+CloudSession::~CloudSession()
+{
+    m_cancelSignIn = true;
+    m_stopping = true;
+    m_kitJobs.Stop();
+    m_soundJobs.Stop();
+    m_kitListJobs.Stop();
+    m_previewJobs.Stop();
+    m_searchJobs.Stop();
+    m_accountJobs.Stop();
+}
+
+void CloudSession::Update(const std::function<void(View&)>& f)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    f(m_view);
+}
+
+void CloudSession::Post(Result r)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_outbox.push_back(std::move(r));
+    }
+    if (m_requestMainThread) m_requestMainThread();
+}
+
+std::vector<CloudSession::Result> CloudSession::TakeResults()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<Result> out;
+    out.swap(m_outbox);
+    return out;
+}
+
+void CloudSession::HandleSignedOutError(const sc::Error& e)
+{
+    if (e.kind != sc::Error::Kind::NotSignedIn) return;
+    Update([](View& v) {
+        v.account = Account::SignedOut;
+        v.userName.clear();
+    });
+}
+
+bool CloudSession::SignedIn()
+{
+    bool in = false;
+    Read([&](const View& v) { in = v.account == Account::SignedIn; });
+    return in;
+}
+
+void CloudSession::CheckAccount()
+{
+    if (!m_client->IsSignedIn())
+    {
+        Update([](View& v) { v.account = Account::SignedOut; });
+        return;
+    }
+    auto me = m_client->Me();
+    Update([&](View& v) {
+        if (me)
+        {
+            v.account = Account::SignedIn;
+            v.userName = me->name.empty() ? me->handle : me->name;
+            v.accountMessage.clear();
+        }
+        else if (me.error().kind == sc::Error::Kind::NotSignedIn)
+            v.account = Account::SignedOut;
+        else
+        {
+            v.account = Account::SignedIn; // a session is stored; the server is just not reachable now
+            v.accountMessage = Friendly(me.error());
+        }
+    });
+}
+
+void CloudSession::SignIn()
+{
+    m_cancelSignIn = false;
+    Update([](View& v) {
+        v.account = Account::SigningIn;
+        v.userCode.clear();
+        v.verificationUrl.clear();
+        v.accountMessage.clear();
+    });
+    m_accountJobs.Post([this] {
+        auto da = m_client->StartDeviceAuthorization();
+        if (!da)
+        {
+            Update([&](View& v) {
+                v.account = Account::SignedOut;
+                v.accountMessage = Friendly(da.error());
+            });
+            return;
+        }
+        Update([&](View& v) {
+            v.userCode = da->userCode;
+            v.verificationUrl = da->verificationUriComplete;
+        });
+        auto r = m_client->WaitForDeviceAuthorization(*da, &m_cancelSignIn);
+        Update([&](View& v) {
+            v.userCode.clear();
+            v.verificationUrl.clear();
+            if (!r)
+            {
+                v.account = Account::SignedOut;
+                if (r.error().kind != sc::Error::Kind::Cancelled)
+                    v.accountMessage = r.error().Is("access_denied") ? "Sign-in was refused" :
+                                       r.error().Is("expired_token") ? "The code expired. Try again." : Friendly(r.error());
+            }
+            v.kitsLoaded = false; // the user's kits come with the session
+        });
+        if (!r) return;
+        CheckAccount();
+        // sounds that waited for a session: try again
+        std::vector<std::string> retry;
+        Update([&](View& v) {
+            for (auto& [id, st] : v.sounds)
+                if (st.needsSignIn) retry.push_back(id);
+        });
+        if (!retry.empty())
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            for (const auto& id : retry) m_requested.erase(id);
+        }
+        if (m_requestMainThread) m_requestMainThread(); // the plugin asks for missing sounds again
+    });
+}
+
+void CloudSession::CancelSignIn() { m_cancelSignIn = true; }
+
+void CloudSession::SignOut()
+{
+    m_cancelSignIn = true;
+    m_accountJobs.Post([this] {
+        (void)m_client->SignOut();
+        Update([](View& v) {
+            v.account = Account::SignedOut;
+            v.userName.clear();
+            v.accountMessage.clear();
+            v.myKits.clear();
+            v.kitsLoaded = false;
+        });
+    });
+}
+
+// --- search --------------------------------------------------------------------------------------
+
+void CloudSession::Search(const SearchFilters& filters, bool more)
+{
+    std::string cursor;
+    bool needTaxonomy = false;
+    Update([&](View& v) {
+        if (more) cursor = v.nextCursor;
+        v.filters = filters;
+        v.searching = true;
+        v.searchError.clear();
+        needTaxonomy = v.instrumentTerms.empty();
+    });
+    m_searchJobs.Post([this, filters, more, cursor, needTaxonomy] {
+        if (needTaxonomy)
+            if (auto tx = m_client->GetTaxonomy("en"))
+            {
+                auto terms = [&](const char* slug) {
+                    std::vector<Term> out;
+                    for (const auto& f : *tx)
+                        if (f.slug == slug)
+                            for (const auto& t : f.terms) out.push_back({t.value, t.label, t.depth});
+                    return out;
+                };
+                auto inst = terms("instrument"), character = terms("character"), genre = terms("genre");
+                Update([&](View& v) {
+                    v.instrumentTerms = std::move(inst);
+                    v.characterTerms = std::move(character);
+                    v.genreTerms = std::move(genre);
+                });
+            }
+        // samples only, like the pads page: one-shots and loops
+        sc::AssetQuery q;
+        q.q = filters.q;
+        q.kind = "sample";
+        q.sampleType = filters.sampleType;
+        if (!filters.instrument.empty()) q.instruments = {filters.instrument};
+        if (!filters.character.empty()) q.attributes = {filters.character};
+        if (!filters.genre.empty()) q.genres = {filters.genre};
+        q.sort = filters.q.empty() ? "newest" : "";
+        q.limit = 50;
+        q.cursor = cursor;
+        auto page = m_client->SearchAssets(q);
+        Update([&](View& v) {
+            if (v.filters != filters) return; // a newer search is on its way
+            v.searching = false;
+            v.searched = true;
+            if (!page)
+            {
+                v.searchError = Friendly(page.error());
+                return;
+            }
+            if (!more) v.results.clear();
+            for (auto& a : page->items) v.results.push_back(std::move(a));
+            v.hasMore = page->hasMore && !page->nextCursor.empty();
+            v.nextCursor = page->nextCursor;
+            v.total = page->total ? *page->total : -1;
+        });
+    });
+}
+
+// --- sounds --------------------------------------------------------------------------------------
+
+void CloudSession::SetSound(const std::string& id, SoundState state, const std::string& message, bool needsSignIn)
+{
+    Update([&](View& v) {
+        auto& s = v.sounds[id];
+        s.state = state;
+        s.message = message;
+        s.needsSignIn = needsSignIn;
+    });
+}
+
+void CloudSession::RequestSound(const std::string& assetId, const SoundInfo& info, bool retry)
+{
+    if (!SafeId(assetId)) return;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!retry && m_requested.count(assetId)) return;
+        m_requested.insert(assetId);
+    }
+    SetSound(assetId, SoundState::Loading, "Loading...");
+    m_soundJobs.Post([this, assetId, info] { LoadSoundNow(assetId, info, false); });
+}
+
+void CloudSession::RequestLocalFile(const std::string& assetId)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_requested.count(assetId)) return;
+        m_requested.insert(assetId);
+    }
+    SetSound(assetId, SoundState::Loading, "Loading...");
+    m_soundJobs.Post([this, assetId] {
+        if (m_stopping) return;
+        std::string err;
+        AudioPtr a = DecodeAudioFile(assetId.substr(5), err);
+        if (!a)
+        {
+            SetSound(assetId, SoundState::Failed, "Local file: " + err);
+            return;
+        }
+        SetSound(assetId, SoundState::Ready, {});
+        Result r{Result::Type::Sound};
+        r.assetId = assetId;
+        r.audio = std::move(a);
+        Post(std::move(r));
+    });
+}
+
+void CloudSession::LoadSoundNow(const std::string& assetId, const SoundInfo& info, bool acceptTerms)
+{
+    if (m_stopping) return;
+    auto decode = [&](const fs::path& file) {
+        std::string err;
+        AudioPtr a = DecodeAudioFile(sc::PathToUtf8(file), err);
+        if (!a)
+        {
+            SetSound(assetId, SoundState::Failed, "Could not decode: " + err);
+            return true;
+        }
+        SetSound(assetId, SoundState::Ready, {});
+        Result r{Result::Type::Sound};
+        r.assetId = assetId;
+        r.audio = std::move(a);
+        Post(std::move(r));
+        return true;
+    };
+
+    sc::LocalLibrary lib(sc::LocalLibrary::DefaultRoot(), m_client->ApiBase());
+    (void)lib.Load();
+    // 1. downloaded before
+    if (auto f = LibraryFile(lib, assetId)) return (void)decode(*f);
+    // 2. the site's web copy, cached
+    const fs::path web = DataFolder() / "cache" / "web" / (assetId + ".flac");
+    std::error_code ec;
+    if (fs::is_regular_file(web, ec)) return (void)decode(web);
+
+    // 3. signed in: into the user's library and downloaded, like Player does
+    if (m_client->IsSignedIn())
+    {
+        SetSound(assetId, SoundState::Loading, "Downloading...");
+        auto acquired = m_client->Acquire(sc::Target::Asset(assetId), acceptTerms);
+        if (!acquired && acquired.error().Is("terms_not_accepted"))
+        {
+            Update([&](View& v) {
+                v.termsNeeded = true;
+                v.termsUrl = sc::TermsUrl(acquired.error()).empty() ? "https://sample.cloud/terms" : sc::TermsUrl(acquired.error());
+                auto& s = v.sounds[assetId];
+                s.state = SoundState::Failed;
+                s.message = "Accept sample.cloud's terms to download";
+            });
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_waitingForTerms.emplace_back(assetId, info);
+            return;
+        }
+        if (acquired)
+        {
+            auto installed = m_client->Install(sc::Target::Asset(assetId), lib, {});
+            if (installed)
+            {
+                fs::path main = installed->MainFile();
+                if (main.empty())
+                    for (const auto& f : installed->manifest.files)
+                        if (IsAudioFileName(f.path) && installed->report.files.count(f.path))
+                            if (auto p = lib.FilePath(installed->state, f.path))
+                            {
+                                main = *p;
+                                break;
+                            }
+                if (!main.empty()) return (void)decode(main);
+                SetSound(assetId, SoundState::Failed, "The download has no audio file");
+                return;
+            }
+            HandleSignedOutError(installed.error());
+            if (info.audioUrl.empty())
+            {
+                SetSound(assetId, SoundState::Failed, Friendly(installed.error()));
+                return;
+            }
+        }
+        else
+        {
+            HandleSignedOutError(acquired.error());
+            if (info.audioUrl.empty())
+            {
+                SetSound(assetId, SoundState::Failed, Friendly(acquired.error()));
+                return;
+            }
+        }
+    }
+
+    // 4. the site's web copy (a kit's sound)
+    if (!info.audioUrl.empty())
+    {
+        SetSound(assetId, SoundState::Loading, "Downloading...");
+        std::string err;
+        if (DownloadTo(info.audioUrl, web, err)) return (void)decode(web);
+        SetSound(assetId, SoundState::Failed, "Could not download: " + err);
+        return;
+    }
+    SetSound(assetId, SoundState::Failed, "Sign in to play", true);
+}
+
+void CloudSession::AcceptTerms()
+{
+    std::vector<std::pair<std::string, SoundInfo>> waiting;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        waiting.swap(m_waitingForTerms);
+        m_view.termsNeeded = false;
+    }
+    for (auto& [id, info] : waiting)
+    {
+        SetSound(id, SoundState::Loading, "Loading...");
+        m_soundJobs.Post([this, id = id, info = info] { LoadSoundNow(id, info, true); });
+    }
+}
+
+void CloudSession::DeclineTerms()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_waitingForTerms.clear();
+    m_view.termsNeeded = false;
+}
+
+void CloudSession::RequestPreview(const std::string& assetId, const std::string& url)
+{
+    if (!SafeId(assetId) || url.empty()) return;
+    Update([&](View& v) { v.previewId = assetId; });
+    m_previewJobs.Post([this, assetId, url] {
+        const fs::path file = DataFolder() / "cache" / "previews" / (assetId + ".mp3");
+        std::error_code ec;
+        std::string err;
+        if (!fs::is_regular_file(file, ec) && !DownloadTo(url, file, err)) return;
+        AudioPtr a = DecodeAudioFile(sc::PathToUtf8(file), err);
+        if (!a) return;
+        Result r{Result::Type::Preview};
+        r.assetId = assetId;
+        r.audio = std::move(a);
+        Post(std::move(r));
+    });
+}
+
+// --- kits ----------------------------------------------------------------------------------------
+
+std::string CloudSession::LocalKitsFolder() { return sc::PathToUtf8(DataFolder() / "Kits"); }
+
+void CloudSession::ScanLocalKits(View& v)
+{
+    v.localKits.clear();
+    std::error_code ec;
+    for (fs::directory_iterator it(DataFolder() / "Kits", ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (!it->is_regular_file(ec) || Lower(sc::PathToUtf8(it->path().extension())) != ".json") continue;
+        KitEntry e;
+        e.path = sc::PathToUtf8(it->path());
+        e.title = sc::PathToUtf8(it->path().stem());
+        std::ifstream f(it->path(), std::ios::binary);
+        const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+        int pads = 0;
+        if (j.is_object())
+        {
+            if (j.contains("title") && j["title"].is_string()) e.title = j["title"].get<std::string>();
+            const KitData k = KitFromJson(j.value("kit", nlohmann::json::object()));
+            for (const auto& p : k.pads) pads += p.HasSound() ? 1 : 0;
+        }
+        e.info = "on this computer \xC2\xB7 " + std::to_string(pads) + " pads";
+        v.localKits.push_back(std::move(e));
+    }
+    std::sort(v.localKits.begin(), v.localKits.end(), [](const KitEntry& a, const KitEntry& b) { return a.title < b.title; });
+}
+
+void CloudSession::LoadKits()
+{
+    Update([](View& v) {
+        v.kitsLoading = true;
+        v.kitsError.clear();
+    });
+    m_kitListJobs.Post([this] {
+        std::vector<KitEntry> mine, pub;
+        bool unavailable = false;
+        std::string error;
+        if (m_client->IsSignedIn())
+        {
+            sc::KitQuery q;
+            q.scope = "mine";
+            auto r = m_client->ListKits(q);
+            if (r)
+                for (const auto& k : *r) mine.push_back({k.id, {}, k.title, KitInfoLine(k, true)});
+            else if (r.error().Is("kits_unavailable"))
+                unavailable = true;
+            else
+            {
+                HandleSignedOutError(r.error());
+                error = Friendly(r.error());
+            }
+        }
+        sc::KitQuery q;
+        q.scope = "public";
+        q.limit = 30;
+        auto r = m_client->ListKits(q);
+        if (r)
+            for (const auto& k : *r) pub.push_back({k.id, {}, k.title, KitInfoLine(k, false)});
+        else if (error.empty())
+            error = Friendly(r.error());
+        Update([&](View& v) {
+            v.kitsLoading = false;
+            v.kitsLoaded = true;
+            v.myKits = std::move(mine);
+            v.publicKits = std::move(pub);
+            v.cloudKitsUnavailable = unavailable;
+            v.kitsError = error;
+            ScanLocalKits(v);
+        });
+    });
+}
+
+void CloudSession::OpenKit(const std::string& id)
+{
+    Update([](View& v) {
+        v.kitBusy = true;
+        v.kitMessage = "Loading kit...";
+    });
+    m_kitJobs.Post([this, id] {
+        auto kit = m_client->GetKit(id);
+        if (!kit)
+        {
+            HandleSignedOutError(kit.error());
+            Update([&](View& v) {
+                v.kitBusy = false;
+                v.kitMessage = kit.error().status == 404 ? "Kit not found, or it is private." : "Could not load the kit: " + Friendly(kit.error());
+            });
+            return;
+        }
+        Update([](View& v) {
+            v.kitBusy = false;
+            v.kitMessage.clear();
+        });
+        Result r{Result::Type::Kit};
+        r.kit = std::move(*kit);
+        Post(std::move(r));
+    });
+}
+
+void CloudSession::OpenKitFile(const std::string& path)
+{
+    m_kitJobs.Post([this, path] {
+        std::ifstream f(sc::PathFromUtf8(path), std::ios::binary);
+        nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+        if (!j.is_object() || !j.contains("kit"))
+        {
+            Update([](View& v) { v.kitMessage = "That file is not a kit."; });
+            return;
+        }
+        Result r{Result::Type::Kit};
+        r.kitPath = path;
+        r.kitFile = std::move(j);
+        Post(std::move(r));
+    });
+}
+
+void CloudSession::SaveKit(const std::string& id, const std::string& title, const std::string& visibility, const nlohmann::json& data,
+                           const nlohmann::json& fileContents)
+{
+    Update([](View& v) {
+        v.kitBusy = true;
+        v.kitMessage = "Saving...";
+    });
+    m_kitJobs.Post([this, id, title, visibility, data, fileContents] {
+        auto toFile = [&](const std::string& why) {
+            const fs::path folder = DataFolder() / "Kits";
+            std::error_code ec;
+            fs::create_directories(folder, ec);
+            const fs::path file = folder / sc::PathFromUtf8(FileNameFor(title) + ".json");
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            out << fileContents.dump(1);
+            Update([&](View& v) {
+                v.kitBusy = false;
+                v.kitMessage = out ? "Saved on this computer (" + why + ")." : "Could not write " + sc::PathToUtf8(file);
+                v.kitsLoaded = false;
+            });
+            if (!out) return;
+            Result r{Result::Type::KitSaved};
+            r.kitPath = sc::PathToUtf8(file);
+            Post(std::move(r));
+        };
+        if (!m_client->IsSignedIn()) return toFile("sign in to save on sample.cloud");
+        sc::KitInput in;
+        in.title = title;
+        in.visibility = visibility;
+        in.data = data;
+        std::string newId = id;
+        sc::Error err;
+        bool ok = true;
+        if (id.empty())
+        {
+            auto r = m_client->CreateKit(in);
+            if (r)
+                newId = *r;
+            else
+            {
+                ok = false;
+                err = r.error();
+            }
+        }
+        else if (auto r = m_client->UpdateKit(id, in); !r)
+        {
+            ok = false;
+            err = r.error();
+        }
+        if (!ok)
+        {
+            if (err.Is("kits_unavailable"))
+            {
+                Update([](View& v) { v.cloudKitsUnavailable = true; });
+                return toFile("sample.cloud's API can't save kits from plugins yet");
+            }
+            HandleSignedOutError(err);
+            Update([&](View& v) {
+                v.kitBusy = false;
+                v.kitMessage = "Not saved: " + Friendly(err);
+            });
+            return;
+        }
+        Update([](View& v) {
+            v.kitBusy = false;
+            v.kitMessage = "Saved.";
+            v.kitsLoaded = false;
+        });
+        Result r{Result::Type::KitSaved};
+        r.kitId = newId;
+        Post(std::move(r));
+    });
+}
+
+void CloudSession::DeleteKit(const std::string& id, const std::string& path)
+{
+    m_kitJobs.Post([this, id, path] {
+        std::string msg = "Deleted.";
+        if (!path.empty())
+        {
+            std::error_code ec;
+            if (!fs::remove(sc::PathFromUtf8(path), ec)) msg = "Not deleted.";
+        }
+        else if (auto r = m_client->DeleteKit(id); !r)
+            msg = "Not deleted: " + Friendly(r.error());
+        Update([&](View& v) {
+            v.kitMessage = msg;
+            v.kitsLoaded = false;
+        });
+    });
+}
+
+void CloudSession::ClearKitMessage()
+{
+    Update([](View& v) { v.kitMessage.clear(); });
+}
+
+std::string CloudSession::SoundPageUrl(const std::string& assetId) { return "https://sample.cloud/sounds/" + assetId; }
+std::string CloudSession::RightsUrl(const std::string& assetId) { return "https://sample.cloud/rights?asset=" + assetId; }
+std::string CloudSession::KitUrl(const std::string& kitId) const { return sc::KitPageUrl(m_client->AuthBase(), kitId); }
+
+} // namespace scbeats

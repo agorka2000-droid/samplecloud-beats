@@ -1,0 +1,1184 @@
+#include "beats_plugin.h"
+
+#include "editor_window.h"
+#include "plugin_info.h"
+#include "stretch.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <set>
+
+namespace scbeats
+{
+
+using nlohmann::json;
+
+namespace
+{
+const char* const kFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SAMPLER, CLAP_PLUGIN_FEATURE_DRUM_MACHINE,
+                                 CLAP_PLUGIN_FEATURE_STEREO, nullptr};
+
+const clap_plugin_descriptor kDescriptor = {
+    CLAP_VERSION_INIT,
+    SCBEATS_ID,
+    SCBEATS_NAME,
+    SCBEATS_VENDOR,
+    SCBEATS_URL,
+    "", // manual_url
+    "", // support_url
+    SCBEATS_VERSION,
+    "64 pads playing sounds from sample.cloud: kits, tempo-synced loops, effects.",
+    kFeatures,
+};
+
+constexpr const char* kStateFormat = "SampleCloud Beats";
+
+/// The loop's new length over its old one at this tempo; 0 when it plays as it is.
+double StretchScale(const Pad& p, double soundBpm, double bpm)
+{
+    if ((p.sync != SyncMode::Slice && p.sync != SyncMode::Stretch) || soundBpm <= 0 || bpm <= 0) return 0;
+    const double scale = soundBpm / bpm;
+    return std::fabs(scale - 1.0) < 0.0005 ? 0 : scale;
+}
+
+std::string RenderKey(const std::string& id, SyncMode mode, double scale)
+{
+    char b[48];
+    std::snprintf(b, sizeof b, "|%s|%.5f", SyncKey(mode), scale);
+    return id + b;
+}
+
+double ClampParam(clap_id id, double v)
+{
+    const ParamSpec* p = FindParam(id);
+    if (!p || !std::isfinite(v)) return p ? p->def : 0;
+    v = std::clamp(v, p->min, p->max);
+    return p->stepped ? std::round(v) : v;
+}
+} // namespace
+
+// =====================================================================================
+// C callbacks -> BeatsPlugin methods
+// =====================================================================================
+
+struct PluginCallbacks
+{
+    static bool init(const clap_plugin* p) { return BeatsPlugin::From(p)->Init(); }
+    static void destroy(const clap_plugin* p) { delete BeatsPlugin::From(p); }
+    static bool activate(const clap_plugin* p, double sr, uint32_t minFrames, uint32_t maxFrames)
+    {
+        return BeatsPlugin::From(p)->Activate(sr, minFrames, maxFrames);
+    }
+    static void deactivate(const clap_plugin* p) { BeatsPlugin::From(p)->Deactivate(); }
+    static bool start_processing(const clap_plugin*) { return true; }
+    static void stop_processing(const clap_plugin*) {}
+    static void reset(const clap_plugin* p)
+    {
+        BeatsPlugin* self = BeatsPlugin::From(p);
+        self->m_engine.AllNotesOff();
+        self->m_engine.ResetFx();
+    }
+    static clap_process_status process(const clap_plugin* p, const clap_process* pr) { return BeatsPlugin::From(p)->Process(pr); }
+    static const void* get_extension(const clap_plugin* p, const char* id) { return BeatsPlugin::From(p)->GetExtension(id); }
+    static void on_main_thread(const clap_plugin* p) { BeatsPlugin::From(p)->OnMainThread(); }
+
+    static uint32_t audio_ports_count(const clap_plugin*, bool isInput) { return isInput ? 0 : 1; }
+    static bool audio_ports_get(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info)
+    {
+        if (isInput || index != 0) return false;
+        info->id = 0;
+        std::snprintf(info->name, sizeof(info->name), "%s", "Main Out");
+        info->flags = CLAP_AUDIO_PORT_IS_MAIN;
+        info->channel_count = 2;
+        info->port_type = CLAP_PORT_STEREO;
+        info->in_place_pair = CLAP_INVALID_ID;
+        return true;
+    }
+
+    static uint32_t note_ports_count(const clap_plugin*, bool isInput) { return isInput ? 1 : 0; }
+    static bool note_ports_get(const clap_plugin*, uint32_t index, bool isInput, clap_note_port_info* info)
+    {
+        if (!isInput || index != 0) return false;
+        info->id = 0;
+        info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+        info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+        std::snprintf(info->name, sizeof(info->name), "%s", "Notes In");
+        return true;
+    }
+
+    static uint32_t params_count(const clap_plugin* p) { return BeatsPlugin::From(p)->ParamsCount(); }
+    static bool params_get_info(const clap_plugin* p, uint32_t index, clap_param_info* info)
+    {
+        return BeatsPlugin::From(p)->ParamsGetInfo(index, info);
+    }
+    static bool params_get_value(const clap_plugin* p, clap_id id, double* value) { return BeatsPlugin::From(p)->ParamsGetValue(id, value); }
+    static bool params_value_to_text(const clap_plugin* p, clap_id id, double value, char* out, uint32_t size)
+    {
+        return BeatsPlugin::From(p)->ParamsValueToText(id, value, out, size);
+    }
+    static bool params_text_to_value(const clap_plugin* p, clap_id id, const char* text, double* value)
+    {
+        return BeatsPlugin::From(p)->ParamsTextToValue(id, text, value);
+    }
+    static void params_flush(const clap_plugin* p, const clap_input_events* in, const clap_output_events* out)
+    {
+        BeatsPlugin::From(p)->ParamsFlush(in, out);
+    }
+
+    static bool state_save(const clap_plugin* p, const clap_ostream* s) { return BeatsPlugin::From(p)->StateSave(s); }
+    static bool state_load(const clap_plugin* p, const clap_istream* s) { return BeatsPlugin::From(p)->StateLoad(s); }
+
+    static bool gui_is_api_supported(const clap_plugin*, const char* api, bool isFloating)
+    {
+        return !isFloating && api && EditorWindow::PlatformApi() && std::strcmp(api, EditorWindow::PlatformApi()) == 0;
+    }
+    static bool gui_get_preferred_api(const clap_plugin*, const char** api, bool* isFloating)
+    {
+        if (!EditorWindow::PlatformApi()) return false;
+        *api = EditorWindow::PlatformApi();
+        *isFloating = false;
+        return true;
+    }
+    static bool gui_create(const clap_plugin* p, const char* api, bool isFloating) { return BeatsPlugin::From(p)->GuiCreate(api, isFloating); }
+    static void gui_destroy(const clap_plugin* p) { BeatsPlugin::From(p)->GuiDestroy(); }
+    static bool gui_set_scale(const clap_plugin* p, double scale) { return BeatsPlugin::From(p)->GuiSetScale(scale); }
+    static bool gui_get_size(const clap_plugin* p, uint32_t* w, uint32_t* h) { return BeatsPlugin::From(p)->GuiGetSize(w, h); }
+    static bool gui_can_resize(const clap_plugin*) { return true; }
+    static bool gui_get_resize_hints(const clap_plugin*, clap_gui_resize_hints* hints)
+    {
+        hints->can_resize_horizontally = true;
+        hints->can_resize_vertically = true;
+        hints->preserve_aspect_ratio = false;
+        hints->aspect_ratio_width = 0;
+        hints->aspect_ratio_height = 0;
+        return true;
+    }
+    static bool gui_adjust_size(const clap_plugin* p, uint32_t* w, uint32_t* h) { return BeatsPlugin::From(p)->GuiAdjustSize(w, h); }
+    static bool gui_set_size(const clap_plugin* p, uint32_t w, uint32_t h) { return BeatsPlugin::From(p)->GuiSetSize(w, h); }
+    static bool gui_set_parent(const clap_plugin* p, const clap_window* window) { return BeatsPlugin::From(p)->GuiSetParent(window); }
+    static bool gui_set_transient(const clap_plugin*, const clap_window*) { return false; }
+    static void gui_suggest_title(const clap_plugin*, const char*) {}
+    static bool gui_show(const clap_plugin* p) { return BeatsPlugin::From(p)->GuiShow(); }
+    static bool gui_hide(const clap_plugin* p) { return BeatsPlugin::From(p)->GuiHide(); }
+};
+
+namespace
+{
+const clap_plugin_audio_ports kAudioPorts = {PluginCallbacks::audio_ports_count, PluginCallbacks::audio_ports_get};
+const clap_plugin_note_ports kNotePorts = {PluginCallbacks::note_ports_count, PluginCallbacks::note_ports_get};
+const clap_plugin_params kParams = {PluginCallbacks::params_count,         PluginCallbacks::params_get_info,
+                                    PluginCallbacks::params_get_value,     PluginCallbacks::params_value_to_text,
+                                    PluginCallbacks::params_text_to_value, PluginCallbacks::params_flush};
+const clap_plugin_state kState = {PluginCallbacks::state_save, PluginCallbacks::state_load};
+const clap_plugin_gui kGui = {PluginCallbacks::gui_is_api_supported,
+                              PluginCallbacks::gui_get_preferred_api,
+                              PluginCallbacks::gui_create,
+                              PluginCallbacks::gui_destroy,
+                              PluginCallbacks::gui_set_scale,
+                              PluginCallbacks::gui_get_size,
+                              PluginCallbacks::gui_can_resize,
+                              PluginCallbacks::gui_get_resize_hints,
+                              PluginCallbacks::gui_adjust_size,
+                              PluginCallbacks::gui_set_size,
+                              PluginCallbacks::gui_set_parent,
+                              PluginCallbacks::gui_set_transient,
+                              PluginCallbacks::gui_suggest_title,
+                              PluginCallbacks::gui_show,
+                              PluginCallbacks::gui_hide};
+} // namespace
+
+// =====================================================================================
+// lifetime
+// =====================================================================================
+
+const clap_plugin_descriptor* BeatsPlugin::Descriptor() { return &kDescriptor; }
+
+const clap_plugin* BeatsPlugin::Create(const clap_host* host)
+{
+    auto* self = new BeatsPlugin(host);
+    return &self->m_plugin;
+}
+
+BeatsPlugin::BeatsPlugin(const clap_host* host) : m_host(host)
+{
+    m_plugin.desc = &kDescriptor;
+    m_plugin.plugin_data = this;
+    m_plugin.init = PluginCallbacks::init;
+    m_plugin.destroy = PluginCallbacks::destroy;
+    m_plugin.activate = PluginCallbacks::activate;
+    m_plugin.deactivate = PluginCallbacks::deactivate;
+    m_plugin.start_processing = PluginCallbacks::start_processing;
+    m_plugin.stop_processing = PluginCallbacks::stop_processing;
+    m_plugin.reset = PluginCallbacks::reset;
+    m_plugin.process = PluginCallbacks::process;
+    m_plugin.get_extension = PluginCallbacks::get_extension;
+    m_plugin.on_main_thread = PluginCallbacks::on_main_thread;
+    for (auto& p : m_params) p.store(0, std::memory_order_relaxed);
+    for (int i = 0; i < ParamCount(); ++i) m_params[ParamAt(i).id].store(ParamAt(i).def, std::memory_order_relaxed);
+    // each slot's knobs start at the defaults of the first effect they would show
+    for (int s = 0; s < kSlots; ++s)
+        for (int k = 0; k < 4; ++k) m_params[SlotKnobParam(s, k)].store(FxKnobs(FxType::Distort)[size_t(k)].def, std::memory_order_relaxed);
+    m_kitBpmA.store(m_kit.bpm);
+}
+
+BeatsPlugin::~BeatsPlugin()
+{
+    m_editor.reset();
+    m_renderJobs.Stop();
+    m_cloud.reset(); // stops its threads
+}
+
+CloudSession& BeatsPlugin::Cloud()
+{
+    if (!m_cloud)
+    {
+        m_cloud = std::make_unique<CloudSession>([host = m_host] {
+            if (host && host->request_callback) host->request_callback(host);
+        });
+        RequestSounds();
+    }
+    return *m_cloud;
+}
+
+bool BeatsPlugin::Init()
+{
+    if (m_host && m_host->get_extension)
+    {
+        m_hostParams = static_cast<const clap_host_params*>(m_host->get_extension(m_host, CLAP_EXT_PARAMS));
+        m_hostState = static_cast<const clap_host_state*>(m_host->get_extension(m_host, CLAP_EXT_STATE));
+    }
+    Rebuild();
+    return true;
+}
+
+bool BeatsPlugin::Activate(double sampleRate, uint32_t /*minFrames*/, uint32_t maxFrames)
+{
+    m_sampleRate = sampleRate;
+    m_engine.Prepare(sampleRate, maxFrames);
+    m_active = true;
+    return true;
+}
+
+void BeatsPlugin::Deactivate() { m_active = false; }
+
+const void* BeatsPlugin::GetExtension(const char* id)
+{
+    if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS)) return &kAudioPorts;
+    if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &kNotePorts;
+    if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kParams;
+    if (!std::strcmp(id, CLAP_EXT_STATE)) return &kState;
+    if (!std::strcmp(id, CLAP_EXT_GUI) && EditorWindow::PlatformApi()) return &kGui;
+    return nullptr;
+}
+
+// =====================================================================================
+// audio
+// =====================================================================================
+
+double BeatsPlugin::EffectiveBpm() const
+{
+    const double host = m_hostBpm.load(std::memory_order_relaxed);
+    if (m_followHost.load(std::memory_order_relaxed) && host > 0) return std::clamp(host, kMinBpm, kMaxBpm);
+    return m_kitBpmA.load(std::memory_order_relaxed);
+}
+
+FxSettings BeatsPlugin::CurrentFx() const
+{
+    FxSettings f;
+    auto v = [&](clap_id id) { return float(m_params[id].load(std::memory_order_relaxed)); };
+    f.volume = v(kParamVolume);
+    for (int s = 0; s < kSlots; ++s)
+    {
+        f.slotType[s] = FxType(std::clamp(int(v(SlotTypeParam(s)) + 0.5f), 0, int(FxType::Count) - 1));
+        for (int k = 0; k < 4; ++k) f.slotKnobs[s][k] = v(SlotKnobParam(s, k));
+    }
+    f.delayDivision = int(v(kParamDelayTime) + 0.5f);
+    f.delayFeedback = v(kParamDelayFeedback);
+    f.delayTone = v(kParamDelayTone);
+    f.delayMix = v(kParamDelayMix);
+    f.reverbSize = v(kParamReverbSize);
+    f.reverbTone = v(kParamReverbTone);
+    f.reverbPreDelay = v(kParamReverbPreDelay);
+    f.reverbMix = v(kParamReverbMix);
+    f.compThreshold = v(kParamCompThreshold);
+    f.compRatio = v(kParamCompRatio);
+    f.compRelease = v(kParamCompRelease);
+    f.compMakeup = v(kParamCompMakeup);
+    return f;
+}
+
+void BeatsPlugin::HandleEvent(const clap_event_header* ev)
+{
+    if (ev->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
+    switch (ev->type)
+    {
+    case CLAP_EVENT_NOTE_ON:
+    {
+        const auto* n = reinterpret_cast<const clap_event_note*>(ev);
+        if (n->key >= 0 && n->key < 128) m_engine.NoteOn(n->key, std::max(1, int(std::lround(n->velocity * 127.0))));
+        break;
+    }
+    case CLAP_EVENT_NOTE_OFF:
+    {
+        const auto* n = reinterpret_cast<const clap_event_note*>(ev);
+        if (n->key >= 0 && n->key < 128) m_engine.NoteOff(n->key);
+        break;
+    }
+    case CLAP_EVENT_NOTE_CHOKE:
+    {
+        const auto* n = reinterpret_cast<const clap_event_note*>(ev);
+        if (n->key < 0) m_engine.AllNotesOff();
+        break;
+    }
+    case CLAP_EVENT_MIDI:
+    {
+        const auto* m = reinterpret_cast<const clap_event_midi*>(ev);
+        const uint8_t status = m->data[0] & 0xF0;
+        if (status == 0x90)
+            m_engine.NoteOn(m->data[1] & 0x7F, m->data[2] & 0x7F); // velocity 0 = note off
+        else if (status == 0x80)
+            m_engine.NoteOff(m->data[1] & 0x7F);
+        else if (status == 0xB0 && (m->data[1] == 120 || m->data[1] == 123))
+            m_engine.AllNotesOff();
+        break;
+    }
+    case CLAP_EVENT_PARAM_VALUE:
+    {
+        const auto* pv = reinterpret_cast<const clap_event_param_value*>(ev);
+        if (pv->param_id < kParamIdEnd && FindParam(pv->param_id))
+            m_params[pv->param_id].store(ClampParam(pv->param_id, pv->value), std::memory_order_relaxed);
+        break;
+    }
+    default: break;
+    }
+}
+
+clap_process_status BeatsPlugin::Process(const clap_process* pr)
+{
+    FlushUiEvents(pr->out_events);
+    const uint32_t frames = pr->frames_count;
+    if (pr->audio_outputs_count < 1 || pr->audio_outputs[0].channel_count < 2 || !pr->audio_outputs[0].data32) return CLAP_PROCESS_ERROR;
+
+    // the host's tempo; a change is rendered for on the main thread
+    if (pr->transport && (pr->transport->flags & CLAP_TRANSPORT_HAS_TEMPO) && pr->transport->tempo > 0)
+    {
+        const double t = pr->transport->tempo;
+        m_hostBpm.store(t, std::memory_order_relaxed);
+        if (std::fabs(t - m_lastHostBpmSeen) > 0.005)
+        {
+            m_lastHostBpmSeen = t;
+            if (m_followHost.load(std::memory_order_relaxed) && m_host && m_host->request_callback) m_host->request_callback(m_host);
+        }
+    }
+    const double bpm = EffectiveBpm();
+
+    m_engine.BeginBlock(frames, bpm);
+    const uint32_t n = pr->in_events ? pr->in_events->size(pr->in_events) : 0;
+    uint32_t pos = 0;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        const clap_event_header* ev = pr->in_events->get(pr->in_events, i);
+        const uint32_t t = std::min(ev->time, frames);
+        if (t > pos)
+        {
+            m_engine.RenderVoices(pos, t);
+            pos = t;
+        }
+        HandleEvent(ev);
+    }
+    m_engine.RenderVoices(pos, frames);
+    m_engine.EndBlock(pr->audio_outputs[0].data32[0], pr->audio_outputs[0].data32[1], frames, CurrentFx(), bpm);
+    return CLAP_PROCESS_CONTINUE;
+}
+
+// =====================================================================================
+// the kit (main thread)
+// =====================================================================================
+
+const SoundInfo* BeatsPlugin::Info(const std::string& assetId) const
+{
+    const auto it = m_info.find(assetId);
+    return it == m_info.end() ? nullptr : &it->second;
+}
+
+AudioPtr BeatsPlugin::Sound(const std::string& assetId) const
+{
+    const auto it = m_sounds.find(assetId);
+    return it == m_sounds.end() ? nullptr : it->second;
+}
+
+int BeatsPlugin::SliceCount(const std::string& assetId) const
+{
+    const auto it = m_slices.find(assetId);
+    return it == m_slices.end() ? 0 : it->second;
+}
+
+void BeatsPlugin::SetBank(int bank) { m_bank = std::clamp(bank, 0, kBanks - 1); }
+void BeatsPlugin::Select(int index) { m_selected = std::clamp(index, 0, kPadsPerBank - 1); }
+
+void BeatsPlugin::MarkHostDirty()
+{
+    if (m_hostState) m_hostState->mark_dirty(m_host);
+}
+
+void BeatsPlugin::MarkDirty()
+{
+    m_dirty = true;
+    MarkHostDirty();
+}
+
+void BeatsPlugin::EditPad(int pad, const std::function<void(Pad&)>& edit)
+{
+    if (pad < 0 || pad >= kPads) return;
+    edit(m_kit.pads[size_t(pad)]);
+    MarkDirty();
+    Rebuild();
+}
+
+void BeatsPlugin::AssignSound(int pad, const std::string& assetId, const SoundInfo& info)
+{
+    if (pad < 0 || pad >= kPads) return;
+    m_info[assetId] = info;
+    Pad& p = m_kit.pads[size_t(pad)];
+    p.assetId = assetId;
+    p.start = 0;
+    p.end = 1;
+    MarkDirty();
+    Rebuild();
+    PreviewPad(pad);
+}
+
+int BeatsPlugin::AssignFiles(int pad, const std::vector<std::string>& paths)
+{
+    if (pad < 0 || pad >= kPads) return 0;
+    const int bankEnd = (pad / kPadsPerBank + 1) * kPadsPerBank;
+    int placed = 0;
+    for (const auto& path : paths)
+    {
+        if (!IsAudioFileName(path)) continue;
+        const int target = pad + placed;
+        if (target >= bankEnd) break;
+        const std::string id = "file:" + path;
+        SoundInfo info;
+        const size_t slash = path.find_last_of("/\\");
+        info.title = path.substr(slash == std::string::npos ? 0 : slash + 1);
+        if (const size_t dot = info.title.find_last_of('.'); dot != std::string::npos) info.title.resize(dot);
+        info.publisher = "Your computer";
+        m_info[id] = info;
+        Pad& p = m_kit.pads[size_t(target)];
+        p.assetId = id;
+        p.start = 0;
+        p.end = 1;
+        ++placed;
+    }
+    if (placed)
+    {
+        MarkDirty();
+        Rebuild();
+        PreviewPad(pad);
+    }
+    return placed;
+}
+
+void BeatsPlugin::ClearPad(int pad)
+{
+    EditPad(pad, [](Pad& p) {
+        p.assetId.clear();
+        p.start = 0;
+        p.end = 1;
+    });
+}
+
+void BeatsPlugin::MovePad(int from, int to, bool copy)
+{
+    if (from < 0 || from >= kPads || to < 0 || to >= kPads || from == to) return;
+    Pad& src = m_kit.pads[size_t(from)];
+    Pad& dst = m_kit.pads[size_t(to)];
+    const Pad moved = src;
+    if (copy)
+        CopySound(moved, dst);
+    else if (dst.HasSound())
+    {
+        // nothing is lost: the two pads trade sounds
+        CopySound(dst, src);
+        CopySound(moved, dst);
+    }
+    else
+    {
+        CopySound(moved, dst);
+        CopySound(DefaultPad(from / kPadsPerBank, from % kPadsPerBank), src);
+    }
+    MarkDirty();
+    Rebuild();
+}
+
+void BeatsPlugin::SetKitTitle(const std::string& title)
+{
+    if (title == m_meta.title) return;
+    m_meta.title = title;
+    MarkDirty();
+}
+
+void BeatsPlugin::SetKitVisibility(const std::string& visibility)
+{
+    if (visibility == m_meta.visibility) return;
+    m_meta.visibility = visibility;
+    MarkDirty();
+}
+
+void BeatsPlugin::SetVolumeFromUi(double v, bool gestureEnd)
+{
+    SetParamFromUi(kParamVolume, v);
+    m_kit.volume = float(ParamValue(kParamVolume));
+    if (gestureEnd) MarkDirty();
+}
+
+void BeatsPlugin::SetKitBpm(double bpm)
+{
+    if (!std::isfinite(bpm)) return;
+    bpm = std::round(std::clamp(bpm, kMinBpm, kMaxBpm) * 10.0) / 10.0;
+    if (bpm == m_kit.bpm) return;
+    m_kit.bpm = bpm;
+    m_kitBpmA.store(bpm, std::memory_order_relaxed);
+    MarkDirty();
+    Rebuild();
+}
+
+void BeatsPlugin::SetFollowHost(bool on)
+{
+    m_followHost.store(on, std::memory_order_relaxed);
+    MarkHostDirty();
+    Rebuild();
+}
+
+void BeatsPlugin::PreviewPad(int pad)
+{
+    m_engine.Hush(pad);
+    m_engine.PadDown(pad, 110);
+}
+
+void BeatsPlugin::Audition(const std::string& assetId, const std::string& previewUrl)
+{
+    m_engine.StopAudition();
+    m_auditionId = assetId;
+    m_audition.reset();
+    Cloud().RequestPreview(assetId, previewUrl);
+}
+
+void BeatsPlugin::StopAudition()
+{
+    m_auditionId.clear();
+    m_engine.StopAudition();
+}
+
+void BeatsPlugin::NewKit()
+{
+    KitMeta meta;
+    ApplyKitData(EmptyKit(), meta, {});
+    m_kitFile.clear();
+}
+
+void BeatsPlugin::ApplyKitData(KitData kit, const KitMeta& meta, std::map<std::string, SoundInfo> info)
+{
+    m_kit = std::move(kit);
+    m_meta = meta;
+    for (auto& [id, s] : info) m_info[id] = std::move(s);
+    m_kitBpmA.store(m_kit.bpm, std::memory_order_relaxed);
+    // the kit's volume is the master volume parameter
+    m_params[kParamVolume].store(m_kit.volume, std::memory_order_relaxed);
+    PushUiEvent(UiEvent::Value, kParamVolume, m_kit.volume);
+    if (m_hostParams) m_hostParams->rescan(m_host, CLAP_PARAM_RESCAN_VALUES);
+    m_dirty = false;
+    MarkHostDirty();
+    m_engine.StopAll();
+    Rebuild();
+}
+
+json BeatsPlugin::KitFileContents() const
+{
+    json j;
+    j["format"] = "sample.cloud kit";
+    j["title"] = m_meta.title.empty() ? "Untitled kit" : m_meta.title;
+    j["visibility"] = m_meta.visibility;
+    if (!m_meta.id.empty()) j["id"] = m_meta.id;
+    j["kit"] = KitToJson(m_kit, false);
+    json sounds = json::object();
+    for (const auto& p : m_kit.pads)
+        if (p.HasSound())
+            if (const SoundInfo* s = Info(p.assetId)) sounds[p.assetId] = SoundToJson(*s);
+    j["sounds"] = std::move(sounds);
+    return j;
+}
+
+void BeatsPlugin::SaveKit(bool asNew)
+{
+    m_kit.volume = float(ParamValue(kParamVolume));
+    const bool update = !asNew && !m_meta.id.empty() && m_meta.editable;
+    const std::string title = m_meta.title.empty() ? "Untitled kit" : m_meta.title;
+    Cloud().SaveKit(update ? m_meta.id : std::string(), title, m_meta.visibility, KitToJson(m_kit, true), KitFileContents());
+    int local = 0;
+    for (const auto& p : m_kit.pads) local += p.IsLocalFile() ? 1 : 0;
+    m_status = local ? std::to_string(local) + " pad(s) with files from this computer are saved empty on sample.cloud (uploading "
+                                                 "sounds from plugins is not possible yet)."
+                     : std::string();
+}
+
+void BeatsPlugin::DeleteKit()
+{
+    if (!m_meta.id.empty() && m_meta.editable)
+        Cloud().DeleteKit(m_meta.id, {});
+    else if (!m_kitFile.empty())
+        Cloud().DeleteKit({}, m_kitFile);
+    else
+        return;
+    NewKit();
+}
+
+// =====================================================================================
+// sounds, renders, the program (main thread)
+// =====================================================================================
+
+void BeatsPlugin::RequestSounds()
+{
+    if (!m_cloud) return;
+    for (const auto& p : m_kit.pads)
+    {
+        if (!p.HasSound() || m_sounds.count(p.assetId)) continue;
+        if (p.IsLocalFile())
+            m_cloud->RequestLocalFile(p.assetId);
+        else
+        {
+            const SoundInfo* info = Info(p.assetId);
+            m_cloud->RequestSound(p.assetId, info ? *info : SoundInfo{});
+        }
+    }
+}
+
+void BeatsPlugin::Rebuild()
+{
+    // the sounds come through the cloud session; a plugin scan (no sounds) never starts it
+    if (std::any_of(m_kit.pads.begin(), m_kit.pads.end(), [](const Pad& p) { return p.HasSound(); })) Cloud();
+    RequestSounds();
+    const double bpm = EffectiveBpm();
+    m_renderedForBpm = bpm;
+    auto prog = std::make_unique<Program>();
+    struct Job
+    {
+        std::string key, id;
+        SyncMode mode;
+        double scale;
+        AudioPtr base;
+    };
+    std::vector<Job> jobs;
+    for (int i = 0; i < kPads; ++i)
+    {
+        const Pad& p = m_kit.pads[size_t(i)];
+        prog->pads[size_t(i)] = p;
+        if (!p.HasSound()) continue;
+        AudioPtr base = Sound(p.assetId);
+        prog->base[size_t(i)] = base;
+        prog->play[size_t(i)] = base;
+        const SoundInfo* info = Info(p.assetId);
+        const double soundBpm = info ? info->bpm : 0;
+        prog->soundBpm[size_t(i)] = soundBpm;
+        const double scale = StretchScale(p, soundBpm, bpm);
+        if (!base || scale <= 0) continue;
+        const std::string key = RenderKey(p.assetId, p.sync, scale);
+        if (auto it = m_renders.find(key); it != m_renders.end())
+        {
+            prog->play[size_t(i)] = it->second;
+            prog->renderedBpm[size_t(i)] = bpm;
+            // used again: it moves to the newest end
+            m_renderOrder.erase(std::remove(m_renderOrder.begin(), m_renderOrder.end(), key), m_renderOrder.end());
+            m_renderOrder.push_back(key);
+        }
+        else if (!m_renderWanted.count(key))
+        {
+            // until it is rendered the pad plays the loop at its own tempo, as on the site
+            m_renderWanted[key] = true;
+            jobs.push_back({key, p.assetId, p.sync, scale, base});
+        }
+    }
+    prog->audition = m_audition;
+    prog->auditionSerial = m_auditionSerial;
+    m_engine.Publish(std::move(prog));
+    m_engine.CollectGarbage();
+
+    if (!jobs.empty())
+    {
+        // one job renders what this program wants; a newer rebuild replaces it if it has not started
+        m_renderJobs.Post([this, jobs] {
+            for (const auto& j : jobs)
+            {
+                int slices = 0;
+                AudioPtr out = j.mode == SyncMode::Slice ? SliceStretch(*j.base, j.scale, &slices) : WsolaStretch(*j.base, j.scale);
+                {
+                    std::lock_guard<std::mutex> lock(m_renderMutex);
+                    m_renderDone.push_back({j.key, j.id, out, slices});
+                }
+                if (m_host && m_host->request_callback) m_host->request_callback(m_host);
+            }
+        });
+    }
+}
+
+void BeatsPlugin::PurgeUnused()
+{
+    std::set<std::string> used;
+    for (const auto& p : m_kit.pads)
+        if (p.HasSound()) used.insert(p.assetId);
+    // a buffer goes when no pad uses it and nobody else holds it (a playing voice, a program)
+    for (auto it = m_sounds.begin(); it != m_sounds.end();)
+    {
+        if (!used.count(it->first) && it->second.use_count() == 1)
+            it = m_sounds.erase(it);
+        else
+            ++it;
+    }
+    // the newest 24 renders are kept
+    while (m_renderOrder.size() > 24)
+    {
+        const std::string key = m_renderOrder.front();
+        const auto it = m_renders.find(key);
+        if (it != m_renders.end() && it->second.use_count() > 1) break; // still playing: later
+        m_renderOrder.erase(m_renderOrder.begin());
+        if (it != m_renders.end()) m_renders.erase(it);
+    }
+}
+
+void BeatsPlugin::OnMainThread()
+{
+    bool rebuild = false;
+    if (m_cloud)
+    {
+        for (auto& r : m_cloud->TakeResults())
+        {
+            switch (r.type)
+            {
+            case CloudSession::Result::Type::Sound:
+                if (r.audio)
+                {
+                    m_sounds[r.assetId] = r.audio;
+                    if (SoundInfo* s = m_info.count(r.assetId) ? &m_info[r.assetId] : nullptr)
+                        if (s->durationMs <= 0) s->durationMs = int64_t(r.audio->Seconds() * 1000);
+                    rebuild = true;
+                }
+                break;
+            case CloudSession::Result::Type::Preview:
+                if (r.assetId == m_auditionId && r.audio)
+                {
+                    m_audition = r.audio;
+                    ++m_auditionSerial;
+                    rebuild = true;
+                    m_engine.PlayAudition(m_auditionSerial); // after the program with it (queued behind Publish)
+                }
+                break;
+            case CloudSession::Result::Type::Kit:
+            {
+                KitMeta meta;
+                std::map<std::string, SoundInfo> info;
+                KitData kit;
+                if (r.kit)
+                {
+                    const auto& k = *r.kit;
+                    kit = KitFromJson(k.data);
+                    meta.id = k.summary.id;
+                    meta.title = k.summary.title;
+                    meta.visibility = k.summary.visibility.empty() ? "private" : k.summary.visibility;
+                    meta.editable = k.editable;
+                    meta.owner = k.summary.owner.handle.empty() ? k.summary.owner.name : k.summary.owner.handle;
+                    for (const auto& [id, s] : k.sounds)
+                    {
+                        SoundInfo si;
+                        if (s)
+                        {
+                            si.title = s->title;
+                            si.packTitle = s->packTitle;
+                            si.publisher = s->publisher;
+                            si.sampleType = s->sampleType;
+                            si.bpm = s->bpm;
+                            si.key = s->key;
+                            si.durationMs = s->durationMs;
+                            si.sizeBytes = s->sizeBytes;
+                            si.audioUrl = s->audioUrl;
+                            si.previewUrl = s->previewUrl;
+                        }
+                        else
+                        {
+                            const auto u = k.unavailable.find(id);
+                            si.unavailable = u == k.unavailable.end() ? "removed" : u->second;
+                        }
+                        info[id] = si;
+                    }
+                    m_kitFile.clear();
+                    int missing = 0;
+                    for (const auto& [id, s] : k.sounds) missing += s ? 0 : 1;
+                    m_status = missing ? std::to_string(missing) + " sound(s) of this kit are not available to you." : "";
+                }
+                else
+                {
+                    const json& j = r.kitFile;
+                    kit = KitFromJson(j.value("kit", json::object()));
+                    meta.title = j.value("title", std::string());
+                    meta.visibility = j.value("visibility", std::string("private"));
+                    meta.id = j.value("id", std::string());
+                    meta.editable = true;
+                    if (const auto s = j.find("sounds"); s != j.end() && s->is_object())
+                        for (auto it = s->begin(); it != s->end(); ++it) info[it.key()] = SoundFromJson(*it);
+                    m_kitFile = r.kitPath;
+                    m_status.clear();
+                }
+                ApplyKitData(std::move(kit), meta, std::move(info));
+                break;
+            }
+            case CloudSession::Result::Type::KitSaved:
+                if (!r.kitId.empty())
+                {
+                    m_meta.id = r.kitId;
+                    m_meta.editable = true;
+                    m_meta.owner.clear();
+                }
+                if (!r.kitPath.empty()) m_kitFile = r.kitPath;
+                m_dirty = false;
+                MarkHostDirty();
+                break;
+            }
+        }
+    }
+    {
+        std::vector<RenderDone> done;
+        {
+            std::lock_guard<std::mutex> lock(m_renderMutex);
+            done.swap(m_renderDone);
+        }
+        for (auto& d : done)
+        {
+            m_renderWanted.erase(d.key);
+            if (!d.audio) continue;
+            m_renders[d.key] = d.audio;
+            m_renderOrder.push_back(d.key);
+            if (d.slices) m_slices[d.assetId] = d.slices;
+            rebuild = true;
+        }
+    }
+    // a new tempo from the host
+    if (std::fabs(EffectiveBpm() - m_renderedForBpm) > 0.005) rebuild = true;
+    if (rebuild) Rebuild();
+    // signed in since: sounds that waited for it
+    if (m_cloud) RequestSounds();
+    m_engine.CollectGarbage();
+    PurgeUnused();
+}
+
+// =====================================================================================
+// parameters
+// =====================================================================================
+
+double BeatsPlugin::ParamValue(clap_id id) const
+{
+    return id < kParamIdEnd ? m_params[id].load(std::memory_order_relaxed) : 0.0;
+}
+
+uint32_t BeatsPlugin::ParamsCount() const { return uint32_t(ParamCount()); }
+
+bool BeatsPlugin::ParamsGetInfo(uint32_t index, clap_param_info* info) const
+{
+    if (index >= uint32_t(ParamCount())) return false;
+    const ParamSpec& p = ParamAt(int(index));
+    std::memset(info, 0, sizeof(*info));
+    info->id = p.id;
+    info->flags = CLAP_PARAM_IS_AUTOMATABLE | (p.stepped ? CLAP_PARAM_IS_STEPPED : 0u);
+    if (p.stepped && p.id != kParamDelayTime) info->flags |= CLAP_PARAM_IS_ENUM;
+    info->cookie = nullptr;
+    std::snprintf(info->name, sizeof(info->name), "%s", p.name);
+    std::snprintf(info->module, sizeof(info->module), "%s", p.module);
+    info->min_value = p.min;
+    info->max_value = p.max;
+    info->default_value = p.def;
+    return true;
+}
+
+bool BeatsPlugin::ParamsGetValue(clap_id id, double* value) const
+{
+    if (!FindParam(id)) return false;
+    *value = ParamValue(id);
+    return true;
+}
+
+bool BeatsPlugin::ParamsValueToText(clap_id id, double value, char* out, uint32_t size) const
+{
+    if (!FindParam(id)) return false;
+    int slotType = -1;
+    if (id >= kParamSlot0 && id < kParamSlot0 + kSlots * 5 && (id - kParamSlot0) % 5 != 0)
+        slotType = int(ParamValue(clap_id(kParamSlot0 + (id - kParamSlot0) / 5 * 5)) + 0.5);
+    std::snprintf(out, size, "%s", ParamText(id, value, slotType).c_str());
+    return true;
+}
+
+bool BeatsPlugin::ParamsTextToValue(clap_id id, const char* text, double* value) const
+{
+    const ParamSpec* p = FindParam(id);
+    if (!p || !text) return false;
+    char* end = nullptr;
+    const double v = std::strtod(text, &end);
+    if (end == text) return false;
+    *value = ClampParam(id, v);
+    return true;
+}
+
+void BeatsPlugin::ParamsFlush(const clap_input_events* in, const clap_output_events* out)
+{
+    const uint32_t n = in ? in->size(in) : 0;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        const clap_event_header* ev = in->get(in, i);
+        if (ev->space_id == CLAP_CORE_EVENT_SPACE_ID && ev->type == CLAP_EVENT_PARAM_VALUE) HandleEvent(ev);
+    }
+    FlushUiEvents(out);
+}
+
+void BeatsPlugin::PushUiEvent(UiEvent::Type type, clap_id param, double value)
+{
+    const uint32_t w = m_uiWrite.load(std::memory_order_relaxed);
+    const uint32_t r = m_uiRead.load(std::memory_order_acquire);
+    if (w - r >= kUiQueueSize) return; // full: the host is not processing; drop
+    m_uiQueue[w % kUiQueueSize] = UiEvent{type, param, value};
+    m_uiWrite.store(w + 1, std::memory_order_release);
+}
+
+void BeatsPlugin::FlushUiEvents(const clap_output_events* out)
+{
+    uint32_t r = m_uiRead.load(std::memory_order_relaxed);
+    const uint32_t w = m_uiWrite.load(std::memory_order_acquire);
+    for (; r != w; ++r)
+    {
+        const UiEvent ev = m_uiQueue[r % kUiQueueSize];
+        if (!out) continue;
+        if (ev.type == UiEvent::Value)
+        {
+            clap_event_param_value pv{};
+            pv.header.size = sizeof(pv);
+            pv.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+            pv.header.type = CLAP_EVENT_PARAM_VALUE;
+            pv.param_id = ev.param;
+            pv.note_id = -1;
+            pv.port_index = -1;
+            pv.channel = -1;
+            pv.key = -1;
+            pv.value = ev.value;
+            out->try_push(out, &pv.header);
+        }
+        else
+        {
+            clap_event_param_gesture g{};
+            g.header.size = sizeof(g);
+            g.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
+            g.header.type = uint16_t(ev.type == UiEvent::GestureBegin ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END);
+            g.param_id = ev.param;
+            out->try_push(out, &g.header);
+        }
+    }
+    m_uiRead.store(r, std::memory_order_release);
+}
+
+void BeatsPlugin::BeginGesture(clap_id id)
+{
+    if (!FindParam(id)) return;
+    PushUiEvent(UiEvent::GestureBegin, id, 0.0);
+    if (m_hostParams) m_hostParams->request_flush(m_host);
+}
+
+void BeatsPlugin::SetParamFromUi(clap_id id, double value)
+{
+    if (!FindParam(id)) return;
+    value = ClampParam(id, value);
+    m_params[id].store(value, std::memory_order_relaxed);
+    PushUiEvent(UiEvent::Value, id, value);
+    if (m_hostParams) m_hostParams->request_flush(m_host);
+}
+
+void BeatsPlugin::EndGesture(clap_id id)
+{
+    if (!FindParam(id)) return;
+    PushUiEvent(UiEvent::GestureEnd, id, 0.0);
+    if (m_hostParams) m_hostParams->request_flush(m_host);
+    MarkHostDirty();
+}
+
+void BeatsPlugin::ChangeParamFromUi(clap_id id, double value)
+{
+    BeginGesture(id);
+    SetParamFromUi(id, value);
+    EndGesture(id);
+}
+
+// =====================================================================================
+// state
+// =====================================================================================
+
+bool BeatsPlugin::StateSaveToString(std::string& out)
+{
+    m_kit.volume = float(ParamValue(kParamVolume));
+    json j;
+    j["format"] = kStateFormat;
+    j["version"] = 1;
+    j["kit"] = KitToJson(m_kit, false);
+    j["meta"] = {{"id", m_meta.id}, {"title", m_meta.title}, {"visibility", m_meta.visibility}, {"editable", m_meta.editable}, {"owner", m_meta.owner}};
+    json sounds = json::object();
+    for (const auto& p : m_kit.pads)
+        if (p.HasSound())
+            if (const SoundInfo* s = Info(p.assetId)) sounds[p.assetId] = SoundToJson(*s);
+    j["sounds"] = std::move(sounds);
+    json params = json::object();
+    for (int i = 0; i < ParamCount(); ++i) params[ParamAt(i).key] = ParamValue(ParamAt(i).id);
+    j["params"] = std::move(params);
+    j["follow_host_tempo"] = FollowHost();
+    j["unsaved"] = m_dirty;
+    j["kit_file"] = m_kitFile;
+    j["ui"] = {{"bank", m_bank}, {"selected", m_selected}};
+    out = j.dump();
+    return true;
+}
+
+bool BeatsPlugin::StateLoadFromString(const std::string& text)
+{
+    const json j = json::parse(text, nullptr, false);
+    if (!j.is_object() || j.value("format", std::string()) != kStateFormat) return false;
+    for (int i = 0; i < ParamCount(); ++i) m_params[ParamAt(i).id].store(ParamAt(i).def, std::memory_order_relaxed);
+    if (const auto p = j.find("params"); p != j.end() && p->is_object())
+        for (auto it = p->begin(); it != p->end(); ++it)
+            if (const ParamSpec* s = FindParamByKey(it.key()); s && it->is_number())
+                m_params[s->id].store(ClampParam(s->id, it->get<double>()), std::memory_order_relaxed);
+    m_followHost.store(j.value("follow_host_tempo", true), std::memory_order_relaxed);
+    KitMeta meta;
+    if (const auto m = j.find("meta"); m != j.end() && m->is_object())
+    {
+        meta.id = m->value("id", std::string());
+        meta.title = m->value("title", std::string());
+        meta.visibility = m->value("visibility", std::string("private"));
+        meta.editable = m->value("editable", true);
+        meta.owner = m->value("owner", std::string());
+    }
+    std::map<std::string, SoundInfo> info;
+    if (const auto s = j.find("sounds"); s != j.end() && s->is_object())
+        for (auto it = s->begin(); it != s->end(); ++it) info[it.key()] = SoundFromJson(*it);
+    const double volume = ParamValue(kParamVolume);
+    KitData kit = KitFromJson(j.value("kit", json::object()));
+    kit.volume = float(volume);
+    ApplyKitData(std::move(kit), meta, std::move(info));
+    m_params[kParamVolume].store(volume, std::memory_order_relaxed); // the parameter's own precision, not the kit's float
+    m_dirty = j.value("unsaved", false);
+    m_kitFile = j.value("kit_file", std::string());
+    if (const auto u = j.find("ui"); u != j.end() && u->is_object())
+    {
+        SetBank(u->value("bank", 0));
+        Select(u->value("selected", 0));
+    }
+    if (m_hostParams) m_hostParams->rescan(m_host, CLAP_PARAM_RESCAN_VALUES);
+    return true;
+}
+
+bool BeatsPlugin::StateSave(const clap_ostream* stream)
+{
+    std::string text;
+    if (!StateSaveToString(text)) return false;
+    size_t done = 0;
+    while (done < text.size())
+    {
+        const int64_t n = stream->write(stream, text.data() + done, text.size() - done);
+        if (n <= 0) return false;
+        done += size_t(n);
+    }
+    return true;
+}
+
+bool BeatsPlugin::StateLoad(const clap_istream* stream)
+{
+    std::string text;
+    char buf[4096];
+    for (;;)
+    {
+        const int64_t n = stream->read(stream, buf, sizeof(buf));
+        if (n < 0) return false;
+        if (n == 0) break;
+        text.append(buf, size_t(n));
+        if (text.size() > (8u << 20)) return false; // not our state
+    }
+    return StateLoadFromString(text);
+}
+
+// =====================================================================================
+// GUI
+// =====================================================================================
+
+namespace
+{
+double ToPhysical(double scale) { return EditorWindow::UsesPhysicalPixels() ? scale : 1.0; }
+} // namespace
+
+bool BeatsPlugin::GuiCreate(const char* api, bool isFloating)
+{
+    if (isFloating || !api || !EditorWindow::PlatformApi() || std::strcmp(api, EditorWindow::PlatformApi()) != 0) return false;
+    if (m_editor) return true;
+    uint32_t w = 0, h = 0;
+    GuiGetSize(&w, &h);
+    m_editor = EditorWindow::Create(*this, w, h, m_guiScale);
+    return m_editor != nullptr;
+}
+
+void BeatsPlugin::GuiDestroy() { m_editor.reset(); }
+
+bool BeatsPlugin::GuiSetScale(double scale)
+{
+    if (!EditorWindow::UsesPhysicalPixels()) return false;
+    if (scale <= 0.0) return false;
+    m_guiScale = scale;
+    if (m_editor) m_editor->SetScale(scale);
+    return true;
+}
+
+bool BeatsPlugin::GuiGetSize(uint32_t* width, uint32_t* height)
+{
+    const double k = ToPhysical(m_guiScale);
+    *width = m_guiWidth ? m_guiWidth : uint32_t(EditorWindow::kDefaultWidth * k);
+    *height = m_guiHeight ? m_guiHeight : uint32_t(EditorWindow::kDefaultHeight * k);
+    return true;
+}
+
+bool BeatsPlugin::GuiAdjustSize(uint32_t* width, uint32_t* height)
+{
+    const double k = ToPhysical(m_guiScale);
+    *width = std::max(*width, uint32_t(EditorWindow::kMinWidth * k));
+    *height = std::max(*height, uint32_t(EditorWindow::kMinHeight * k));
+    return true;
+}
+
+bool BeatsPlugin::GuiSetSize(uint32_t width, uint32_t height)
+{
+    GuiAdjustSize(&width, &height);
+    m_guiWidth = width;
+    m_guiHeight = height;
+    if (m_editor) m_editor->SetSize(width, height);
+    return true;
+}
+
+bool BeatsPlugin::GuiSetParent(const clap_window* window) { return m_editor && m_editor->SetParent(window); }
+
+bool BeatsPlugin::GuiShow()
+{
+    if (!m_editor) return false;
+    m_editor->Show(true);
+    return true;
+}
+
+bool BeatsPlugin::GuiHide()
+{
+    if (!m_editor) return false;
+    m_editor->Show(false);
+    return true;
+}
+
+} // namespace scbeats

@@ -1,0 +1,165 @@
+# SampleCloud Beats: 64 pads playing sounds from sample.cloud, like the site's pads page.
+# Native CLAP; VST3 (and AUv2 on macOS) through clap-wrapper.
+#
+# Targets:
+#   SampleCloudBeats-impl   static library with the whole plugin (CLAP API)
+#   SampleCloudBeats_clap   SampleCloud Beats.clap
+#   SampleCloudBeats_vst3   SampleCloud Beats.vst3
+#   scbeats_test_host       plays notes through the built .clap and checks what comes out (ctest)
+
+cmake_minimum_required(VERSION 3.21)
+# std::filesystem needs macOS 10.15.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
+project(SampleCloudBeats VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# The static libraries end up inside a shared plugin module.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+# Static MSVC runtime: the plugin needs no VC++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+include(cmake/Dependencies.cmake)
+
+set(SCBEATS_VERSION ${PROJECT_VERSION})
+set(SCBEATS_NAME "SampleCloud Beats")
+set(SCBEATS_ID "cloud.sample.beats")
+set(SCBEATS_VENDOR "sample.cloud")
+set(SCBEATS_AUTHOR "Oleg Sharonov")
+set(SCBEATS_URL "https://sample.cloud/pads")
+# Public OAuth client of the official sample.cloud plugins (device flow, no secret). Modified builds
+# that sign in to sample.cloud should ask for a client id of their own (see TRADEMARKS.md).
+set(SCBEATS_OAUTH_CLIENT_ID "app_01M936G6Y5F4ZV20508K5Y4NCC" CACHE STRING "sample.cloud OAuth client id")
+# Shared with SampleCloud Player, so one sign-in serves both.
+set(SCBEATS_TOKEN_STORE_NAME "SampleCloud Player")
+string(TIMESTAMP SCBEATS_YEAR "%Y")
+
+configure_file(src/plugin_info.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/plugin_info.h @ONLY)
+include(cmake/EmbedFiles.cmake)
+set(SCBEATS_FONT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts)
+scbeats_embed_files(${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
+    FontRegular ${SCBEATS_FONT_DIR}/IBMPlexSansCondensed-Regular.ttf
+    FontMedium ${SCBEATS_FONT_DIR}/IBMPlexSansCondensed-Medium.ttf
+    FontSemiBold ${SCBEATS_FONT_DIR}/IBMPlexSansCondensed-SemiBold.ttf)
+
+function(scbeats_set_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /wd4100)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+endfunction()
+
+set(SCBEATS_SOURCES
+    src/audio_file.cpp
+    src/audio_file.h
+    src/beats_plugin.cpp
+    src/beats_plugin.h
+    src/cloud_session.cpp
+    src/cloud_session.h
+    src/editor_platform.h
+    src/editor_window.h
+    src/engine.cpp
+    src/engine.h
+    src/fx.cpp
+    src/fx.h
+    src/kit.cpp
+    src/kit.h
+    src/params.cpp
+    src/params.h
+    src/plugin_entry.cpp
+    src/plugin_entry.h
+    src/plugin_info.h.in
+    src/stretch.cpp
+    src/stretch.h
+)
+
+if(WIN32)
+    list(APPEND SCBEATS_SOURCES
+        src/editor_ui.cpp
+        src/editor_ui.h
+        src/embedded_files.h
+        ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
+        src/win32/editor_platform_win32.cpp
+        src/win32/editor_window_win32.cpp)
+else()
+    # macOS and Linux: no editor window yet (the UI itself is portable ImGui).
+    message(STATUS "SampleCloud Beats: building without a GUI on this platform")
+    list(APPEND SCBEATS_SOURCES src/editor_none.cpp)
+endif()
+
+add_library(SampleCloudBeats-impl STATIC ${SCBEATS_SOURCES})
+target_include_directories(SampleCloudBeats-impl PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated ${dr_libs_SOURCE_DIR} ${stb_SOURCE_DIR})
+target_link_libraries(SampleCloudBeats-impl
+    PUBLIC clap clap-wrapper-extensions
+    PRIVATE samplecloud::samplecloud)
+if(WIN32)
+    target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui ole32 shell32 uuid)
+    target_compile_definitions(SampleCloudBeats-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(SampleCloudBeats-impl PRIVATE Threads::Threads)
+endif()
+if(NOT WIN32 AND NOT APPLE)
+    set_target_properties(SampleCloudBeats-impl PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+endif()
+scbeats_set_warnings(SampleCloudBeats-impl)
+set_target_properties(SampleCloudBeats-impl PROPERTIES FOLDER plugin)
+# third-party single-file decoders: their own warnings are not ours
+set_source_files_properties(src/audio_file.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
+
+set(SCBEATS_FORMATS CLAP VST3)
+if(APPLE)
+    list(APPEND SCBEATS_FORMATS AUV2)
+endif()
+
+make_clapfirst_plugins(
+    TARGET_NAME SampleCloudBeats
+    IMPL_TARGET SampleCloudBeats-impl
+    OUTPUT_NAME "${SCBEATS_NAME}"
+    ENTRY_SOURCE src/clap_entry.cpp
+    BUNDLE_IDENTIFIER "${SCBEATS_ID}"
+    BUNDLE_VERSION "${SCBEATS_VERSION}"
+    COPY_AFTER_BUILD FALSE
+    WINDOWS_FOLDER_VST3 TRUE # VST3 3.7 bundle layout; the Steinberg validator rejects single-file .vst3
+    PLUGIN_FORMATS ${SCBEATS_FORMATS}
+    ASSET_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
+    AUV2_MANUFACTURER_NAME "sample.cloud"
+    AUV2_MANUFACTURER_CODE "SmCl"
+    AUV2_SUBTYPE_CODE "ScBt"
+    AUV2_INSTRUMENT_TYPE "aumu"
+)
+foreach(t SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_auv2 SampleCloudBeats_all)
+    if(TARGET ${t})
+        set_target_properties(${t} PROPERTIES FOLDER plugin)
+    endif()
+endforeach()
+if(MSVC)
+    set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT scbeats_test_host)
+endif()
+
+# --- test host ---
+option(SCBEATS_BUILD_TESTS "Build scbeats_test_host and register the ctest" ON)
+if(SCBEATS_BUILD_TESTS)
+    enable_testing()
+    add_executable(scbeats_test_host tools/scbeats_test_host.cpp)
+    target_link_libraries(scbeats_test_host PRIVATE clap)
+    target_include_directories(scbeats_test_host PRIVATE src) # params.h: the parameter ids
+    if(WIN32)
+        target_link_libraries(scbeats_test_host PRIVATE shell32)
+    else()
+        target_link_libraries(scbeats_test_host PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    scbeats_set_warnings(scbeats_test_host)
+    set_target_properties(scbeats_test_host PROPERTIES FOLDER tools)
+    add_dependencies(scbeats_test_host SampleCloudBeats_clap)
+    if(APPLE)
+        set(SCBEATS_CLAP_PATH "$<TARGET_BUNDLE_DIR:SampleCloudBeats_clap>")
+    else()
+        set(SCBEATS_CLAP_PATH "$<TARGET_FILE:SampleCloudBeats_clap>")
+    endif()
+    add_test(NAME scbeats_render
+        COMMAND scbeats_test_host "${SCBEATS_CLAP_PATH}" --out "${CMAKE_BINARY_DIR}/test_render"
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR})
+endif()
