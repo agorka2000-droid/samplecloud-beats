@@ -75,8 +75,13 @@ public:
     void OpenKit(const std::string& id) { Cloud().OpenKit(id); }
     void OpenKitFile(const std::string& path) { Cloud().OpenKitFile(path); }
     /// Saves on sample.cloud (over the user's own kit unless asNew), or to a file on this computer
-    /// when that is not possible.
-    void SaveKit(bool asNew);
+    /// when signed out. uploadFiles: the user confirmed the rights to the files on pads, which are
+    /// uploaded first.
+    void SaveKit(bool asNew, bool uploadFiles = false);
+    /// Saves the kit as a file on this computer.
+    void SaveKitFile();
+    /// Pads playing files from this computer.
+    int LocalFilePads() const;
     void DeleteKit();
     /// The kit file this kit was opened from or saved to, if any.
     const std::string& KitFile() const { return m_kitFile; }

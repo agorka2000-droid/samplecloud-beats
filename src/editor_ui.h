@@ -103,6 +103,9 @@ private:
     void AssignAsset(int pad, const samplecloud::Asset& a);
     SoundInfo InfoFrom(const samplecloud::Asset& a) const;
     void Tap();
+    /// Save / Save as new: asks first whether to upload the pads' own files.
+    void Save(bool asNew);
+    void DrawUploadQuestion();
 
     BeatsPlugin& m_plugin;
     void* m_native;
@@ -147,6 +150,7 @@ private:
     std::string m_message;
     double m_messageTime = -10;
     bool m_helpOpen = false;
+    bool m_uploadAsk = false, m_uploadAsNew = false, m_rightsConfirmed = false;
     float m_meter[2] = {0, 0};
     double m_lastFrame = 0;
     const CloudSession::View* m_v = nullptr; ///< during a frame

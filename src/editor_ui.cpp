@@ -484,6 +484,7 @@ SoundInfo EditorUi::InfoFrom(const samplecloud::Asset& a) const
     s.durationMs = a.durationMs;
     s.sizeBytes = a.downloadSizeBytes;
     s.previewUrl = a.previewMp3Url;
+    s.audioUrl = a.webAudioUrl; // the full sound, also without signing in
     return s;
 }
 
@@ -491,6 +492,61 @@ void EditorUi::AssignAsset(int pad, const samplecloud::Asset& a)
 {
     m_plugin.StopAudition();
     m_plugin.AssignSound(pad, a.id, InfoFrom(a));
+}
+
+void EditorUi::Save(bool asNew)
+{
+    if (m_plugin.Cloud().SignedIn() && m_plugin.LocalFilePads() > 0)
+    {
+        m_uploadAsk = true;
+        m_uploadAsNew = asNew;
+        m_rightsConfirmed = false;
+    }
+    else
+        m_plugin.SaveKit(asNew);
+}
+
+void EditorUi::DrawUploadQuestion()
+{
+    if (m_uploadAsk)
+    {
+        ImGui::OpenPopup("upload_files");
+        m_uploadAsk = false;
+    }
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(PX(460), 0));
+    if (!ImGui::BeginPopupModal("upload_files", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize)) return;
+    const int n = m_plugin.LocalFilePads();
+    ImGui::PushTextWrapPos(PX(440));
+    ImGui::PushFont(m_fontTitle);
+    ImGui::Text("Upload your sounds with the kit?");
+    ImGui::PopFont();
+    ImGui::Spacing();
+    ImGui::TextWrapped("%d pad%s play%s files from this computer. To have them in the kit on sample.cloud, they are uploaded to "
+                       "your account. They stay unlisted: they play only in kits that use them.",
+                       n, n == 1 ? "" : "s", n == 1 ? "s" : "");
+    ImGui::Spacing();
+    ImGui::Checkbox("I made these sounds or have the right to share them", &m_rightsConfirmed);
+    ImGui::Spacing();
+    ImGui::BeginDisabled(!m_rightsConfirmed);
+    if (ImGui::Button("Upload and save"))
+    {
+        m_plugin.SaveKit(m_uploadAsNew, true);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Save without them"))
+    {
+        m_plugin.SaveKit(m_uploadAsNew, false);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SetItemTooltip("Those pads are empty in the kit on sample.cloud; here they keep their files.");
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+    ImGui::PopTextWrapPos();
+    ImGui::EndPopup();
 }
 
 void EditorUi::Tap()
@@ -720,9 +776,8 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
     {
         std::string msg;
         if (meta.id.empty())
-            msg = v.cloudKitsUnavailable || !m_plugin.Cloud().SignedIn()
-                      ? "Sharing needs the kit on sample.cloud. Saving kits there from the plugin is not possible yet (no kit API)."
-                      : "Save the kit on sample.cloud first, as unlisted or public.";
+            msg = !m_plugin.Cloud().SignedIn() ? "Sign in and save the kit on sample.cloud, as unlisted or public, to share it."
+                                               : "Save the kit on sample.cloud first, as unlisted or public.";
         else if (meta.visibility == "private" && meta.editable)
             msg = "This kit is private: make it unlisted or public and save it to share it.";
         else
@@ -735,9 +790,10 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
         m_messageTime = ImGui::GetTime();
     }
     rx -= PX(6) + PX(98);
-    if (Button("saveas", "Save as new", rx, by, PX(98), bh, false, !v.kitBusy)) m_plugin.SaveKit(true);
+    if (Button("saveas", "Save as new", rx, by, PX(98), bh, false, !v.kitBusy)) Save(true);
     rx -= PX(6) + PX(62);
-    if (Button("save", v.kitBusy ? "Saving" : "Save", rx, by, PX(62), bh, m_plugin.Dirty(), !v.kitBusy)) m_plugin.SaveKit(false);
+    if (Button("save", v.kitBusy ? "Saving" : "Save", rx, by, PX(62), bh, m_plugin.Dirty(), !v.kitBusy)) Save(false);
+    DrawUploadQuestion();
     rx -= PX(6) + PX(86);
     {
         const std::string label = meta.visibility == "public" ? "Public" : meta.visibility == "unlisted" ? "Unlisted" : "Private";
@@ -896,16 +952,7 @@ void EditorUi::DrawKitsMenu(const CloudSession::View& v)
     };
 
     ImGui::BeginChild("##kitlist", ImVec2(0, PX(360)), ImGuiChildFlags_None);
-    if (v.cloudKitsUnavailable)
-    {
-        ImGui::PushFont(m_fontLabel);
-        ImGui::TextColored(Col4(kEngraveColor), "MY KITS ON SAMPLE.CLOUD");
-        ImGui::PopFont();
-        ImGui::PushTextWrapPos(PX(320));
-        ImGui::TextDisabled("The public API has no kit routes yet, so your kits are saved on this computer.");
-        ImGui::PopTextWrapPos();
-    }
-    else if (v.account != CloudSession::Account::SignedIn)
+    if (v.account != CloudSession::Account::SignedIn)
     {
         ImGui::PushFont(m_fontLabel);
         ImGui::TextColored(Col4(kEngraveColor), "MY KITS ON SAMPLE.CLOUD");
@@ -916,6 +963,9 @@ void EditorUi::DrawKitsMenu(const CloudSession::View& v)
         list("MY KITS ON SAMPLE.CLOUD", v.myKits, "No kits yet.");
     ImGui::Spacing();
     list("ON THIS COMPUTER", v.localKits, "No kit files yet.");
+    if (ImGui::SmallButton("Save as a file")) m_plugin.SaveKitFile();
+    ImGui::SetItemTooltip("Save this kit as a file on this computer (sounds from your computer stay on their pads).");
+    ImGui::SameLine();
     if (ImGui::SmallButton("Show folder")) platform::OpenFolder(CloudSession::LocalKitsFolder());
     ImGui::Spacing();
     list("PUBLIC KITS", v.publicKits, "None found.");
@@ -2041,8 +2091,9 @@ void EditorUi::DrawHelp()
                       "Slice and Stretch keep its pitch.");
     ImGui::BulletText("FX: one effect per bank and one on the master, then delay, reverb and the compressor / limiter. "
                       "Every knob is a host parameter you can automate.");
-    ImGui::BulletText("Kits open from sample.cloud and from files. Saving to sample.cloud needs kit routes in the public API, which are "
-                      "not there yet: kits are saved as files on this computer meanwhile.");
+    ImGui::BulletText("Kits: Save keeps the kit on sample.cloud when you are signed in (Private, Unlisted or Public), "
+                      "as a file on this computer otherwise; the Kits menu opens both and saves files too. "
+                      "Pads with files from your computer can be uploaded with the kit: they stay unlisted and play only in your kits.");
     ImGui::Spacing();
     if (ImGui::Button("sample.cloud/pads")) platform::OpenUrl("https://sample.cloud/pads");
     ImGui::SameLine();

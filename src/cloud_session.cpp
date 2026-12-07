@@ -674,7 +674,6 @@ void CloudSession::LoadKits()
     });
     m_kitListJobs.Post([this] {
         std::vector<KitEntry> mine, pub;
-        bool unavailable = false;
         std::string error;
         if (m_client->IsSignedIn())
         {
@@ -683,8 +682,6 @@ void CloudSession::LoadKits()
             auto r = m_client->ListKits(q);
             if (r)
                 for (const auto& k : *r) mine.push_back({k.id, {}, k.title, KitInfoLine(k, true)});
-            else if (r.error().Is("kits_unavailable"))
-                unavailable = true;
             else
             {
                 HandleSignedOutError(r.error());
@@ -704,7 +701,6 @@ void CloudSession::LoadKits()
             v.kitsLoaded = true;
             v.myKits = std::move(mine);
             v.publicKits = std::move(pub);
-            v.cloudKitsUnavailable = unavailable;
             v.kitsError = error;
             ScanLocalKits(v);
         });
@@ -755,24 +751,23 @@ void CloudSession::OpenKitFile(const std::string& path)
     });
 }
 
-void CloudSession::SaveKit(const std::string& id, const std::string& title, const std::string& visibility, const nlohmann::json& data,
-                           const nlohmann::json& fileContents)
+void CloudSession::SaveKit(SaveRequest request)
 {
     Update([](View& v) {
         v.kitBusy = true;
         v.kitMessage = "Saving...";
     });
-    m_kitJobs.Post([this, id, title, visibility, data, fileContents] {
+    m_kitJobs.Post([this, rq = std::move(request)]() mutable {
         auto toFile = [&](const std::string& why) {
             const fs::path folder = DataFolder() / "Kits";
             std::error_code ec;
             fs::create_directories(folder, ec);
-            const fs::path file = folder / sc::PathFromUtf8(FileNameFor(title) + ".json");
+            const fs::path file = folder / sc::PathFromUtf8(FileNameFor(rq.title) + ".json");
             std::ofstream out(file, std::ios::binary | std::ios::trunc);
-            out << fileContents.dump(1);
+            out << rq.fileContents.dump(1);
             Update([&](View& v) {
                 v.kitBusy = false;
-                v.kitMessage = out ? "Saved on this computer (" + why + ")." : "Could not write " + sc::PathToUtf8(file);
+                v.kitMessage = out ? "Saved on this computer" + why + "." : "Could not write " + sc::PathToUtf8(file);
                 v.kitsLoaded = false;
             });
             if (!out) return;
@@ -780,15 +775,51 @@ void CloudSession::SaveKit(const std::string& id, const std::string& title, cons
             r.kitPath = sc::PathToUtf8(file);
             Post(std::move(r));
         };
-        if (!m_client->IsSignedIn()) return toFile("sign in to save on sample.cloud");
+        if (rq.toFile) return toFile("");
+        if (!m_client->IsSignedIn()) return toFile(" (sign in to save on sample.cloud)");
+
+        // the pads' own files first: each becomes an unlisted sound of the user's
+        std::map<std::string, std::string> uploaded;
+        std::string uploadError;
+        if (rq.uploadFiles)
+        {
+            std::vector<std::string> files;
+            for (const auto& p : rq.kit.pads)
+                if (p.IsLocalFile() && std::find(files.begin(), files.end(), p.assetId) == files.end()) files.push_back(p.assetId);
+            for (size_t i = 0; i < files.size(); ++i)
+            {
+                const fs::path path = sc::PathFromUtf8(files[i].substr(5));
+                if (!uploadError.empty() && uploaded.empty()) break; // the first failed: the rest would too
+                Update([&](View& v) {
+                    v.kitMessage = "Uploading " + std::to_string(i + 1) + " of " + std::to_string(files.size()) + ": " +
+                                   sc::PathToUtf8(path.filename()) + "...";
+                });
+                auto up = m_client->UploadKitSound(path, true, &m_stopping);
+                if (up)
+                    uploaded[files[i]] = up->assetId;
+                else
+                {
+                    HandleSignedOutError(up.error());
+                    if (uploadError.empty())
+                        uploadError = up.error().status == 403 ? "confirm your email on sample.cloud to upload sounds"
+                                                               : sc::PathToUtf8(path.filename()) + ": " + Friendly(up.error());
+                }
+                if (m_stopping) return;
+            }
+            for (auto& p : rq.kit.pads)
+                if (const auto it = uploaded.find(p.assetId); it != uploaded.end()) p.assetId = it->second;
+        }
+        int emptyPads = 0;
+        for (const auto& p : rq.kit.pads) emptyPads += p.IsLocalFile() ? 1 : 0;
+
         sc::KitInput in;
-        in.title = title;
-        in.visibility = visibility;
-        in.data = data;
-        std::string newId = id;
+        in.title = rq.title;
+        in.visibility = rq.visibility;
+        in.data = KitToJson(rq.kit, true);
+        std::string newId = rq.id;
         sc::Error err;
         bool ok = true;
-        if (id.empty())
+        if (rq.id.empty())
         {
             auto r = m_client->CreateKit(in);
             if (r)
@@ -799,32 +830,42 @@ void CloudSession::SaveKit(const std::string& id, const std::string& title, cons
                 err = r.error();
             }
         }
-        else if (auto r = m_client->UpdateKit(id, in); !r)
+        else if (auto r = m_client->UpdateKit(rq.id, in); !r)
         {
             ok = false;
             err = r.error();
         }
         if (!ok)
         {
-            if (err.Is("kits_unavailable"))
-            {
-                Update([](View& v) { v.cloudKitsUnavailable = true; });
-                return toFile("sample.cloud's API can't save kits from plugins yet");
-            }
             HandleSignedOutError(err);
             Update([&](View& v) {
                 v.kitBusy = false;
-                v.kitMessage = "Not saved: " + Friendly(err);
+                v.kitMessage = "Not saved: " + Friendly(err) + ". Kits > Save as a file keeps it on this computer.";
             });
+            // what was uploaded stays the user's: the pads use it from now on
+            if (!uploaded.empty())
+            {
+                Result r{Result::Type::KitSaved};
+                r.uploaded = std::move(uploaded);
+                Post(std::move(r));
+            }
             return;
         }
-        Update([](View& v) {
+        std::string msg = "Saved on sample.cloud.";
+        if (emptyPads)
+            msg = "Saved; " + std::to_string(emptyPads) + " pad(s) with files from this computer are empty on sample.cloud" +
+                  (uploadError.empty() ? std::string(".") : " (" + uploadError + ").");
+        Update([&](View& v) {
             v.kitBusy = false;
-            v.kitMessage = "Saved.";
+            v.kitMessage = msg;
             v.kitsLoaded = false;
         });
         Result r{Result::Type::KitSaved};
         r.kitId = newId;
+        r.uploaded = std::move(uploaded);
+        // the uploaded sounds' web copies, so they play where the file is not
+        if (!r.uploaded.empty())
+            if (auto kit = m_client->GetKit(newId)) r.kit = std::move(*kit);
         Post(std::move(r));
     });
 }

@@ -44,14 +44,21 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   at its attacks and lays the slices on the new grid; *Stretch* time-stretches it (WSOLA). Slice and
   Stretch keep the pitch and are rendered in the background, so playing never waits.
 - **The catalog in the plugin:** search, one-shots or loops, instrument, character and genre.
-  Click a sound to hear its preview, double-click it or drag it onto a pad. Signed in, sounds come
-  in full quality into the sample.cloud library on your computer, shared with SampleCloud Player
-  and the command-line client; one sign-in serves both plugins.
+  Click a sound to hear its preview, double-click it or drag it onto a pad: it plays in full
+  quality (the lossless web copy) without signing in. Signed in, sounds come as originals into
+  the sample.cloud library on your computer, shared with SampleCloud Player and the command-line
+  client; one sign-in serves both plugins.
 - **Your own files:** drop WAV, AIFF, FLAC, MP3 or Ogg files onto a pad (several fill the pads after
   it), or load them from the pad's menu.
-- **Kits:** open public and unlisted kits of sample.cloud, and kit files; save kits; share a kit's
-  link. Kits use the site's own format, including the parts the plugin does not show (the
-  sequencer pattern is kept as it is).
+- **Kits on sample.cloud:** signed in, **Save** keeps the kit in your account (private, unlisted
+  or public), **Save as new** makes a copy, the Kits menu lists your kits and the public ones, and
+  **Share** copies the link of an unlisted or public kit. Pads with files from your computer can go
+  along: after you confirm you made the sounds or may share them, they are uploaded with the kit
+  and stay unlisted, playing only in kits that use them. Signed out (or with *Save as a file* in
+  the Kits menu), kits are saved as files on this computer
+  (`%LOCALAPPDATA%\sample.cloud\Beats\Kits` on Windows). Kits use the site's own format, including
+  the parts the plugin does not show (the sequencer pattern is kept as it is), so a kit opens the
+  same on the site and in the plugin.
 - **Effects:** one selectable effect per bank and one on the master (distortion, bit crusher /
   sample and hold, flanger; up to four knobs each, with a live picture of what it does), then a
   tempo-synced delay, a reverb and a compressor that turns into a limiter at the top of its ratio.
@@ -61,17 +68,6 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   audio thread.
 
 There is no sequencer and no metronome: the DAW is the sequencer.
-
-## What the public API does not offer yet
-
-The site's pads page uses a few internal routes that the public `/v1` API does not have. The plugin
-works around them where it can and says so where it cannot:
-
-| The site uses | Public API | In the plugin |
-|---|---|---|
-| `/_api/kits` (list, get, create, update, delete kits; session cookie) | no kit routes | Public and unlisted kits are read through the site's route without signing in. Your own kits cannot be listed or saved on sample.cloud: **Save** writes a kit file on this computer (`%LOCALAPPDATA%\sample.cloud\Beats\Kits` on Windows; the Kits menu has *Show folder*), and Share works for kits already on sample.cloud. [samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) already has `ListKits` / `GetKit` / `CreateKit` / `UpdateKit` / `DeleteKit` against `/v1/kits`, so this starts working the day that route exists. |
-| `web_audio` (the FLAC web copy of a sound) in asset JSON | not in `/v1` assets | Signed in, a sound is added to your library and its original downloaded. Signed out, only sounds of opened kits play (the kit lists their web copies); catalog sounds play their previews in the browser. |
-| `/_api/kits/uploads` (a user's own sounds in a kit) | none | Pads with files from your computer play and are saved in kit files; on sample.cloud they would be empty. |
 
 ## Building
 
@@ -91,6 +87,11 @@ the plugin's state, plays notes offline and checks that pads play from CLAP and 
 loops fit the tempo with every sync mode and follow the host's tempo, that every effect changes the
 sound, and that the state comes back; it writes a short `demo.wav`. With `--gui 10` it also opens
 the editor.
+
+`scbeats_cloud_check` (built, not a ctest) runs the plugin's kit code against sample.cloud with
+the signed-in account (`--sign-in` signs in first): it saves a private test kit with an uploaded
+test tone and a catalog sound, lists, opens and changes it, checks what a visitor sees, and
+deletes it. The uploaded 0.3 s tone stays in the account.
 
 On macOS and Linux the plugin builds and plays, with the host's generic parameter view: the editor
 (`src/editor_ui.cpp`) is portable, only its window (`src/win32/`) waits for a Cocoa and an X11

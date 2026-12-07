@@ -161,8 +161,6 @@ public:
         bool kitsLoaded = false;
         std::vector<KitEntry> myKits, publicKits, localKits;
         std::string kitsError;
-        /// The public API has no kit routes yet: the user's kits are saved on this computer.
-        bool cloudKitsUnavailable = false;
         bool kitBusy = false; ///< loading or saving one
         std::string kitMessage;
 
@@ -185,6 +183,8 @@ public:
         std::optional<samplecloud::Kit> kit;
         std::string kitId;     ///< KitSaved: its id on sample.cloud (empty for a file)
         std::string kitPath;   ///< KitSaved / Kit: the file on this computer
+        /// KitSaved: pads' files uploaded to sample.cloud, "file:<path>" -> the new "ast_..."
+        std::map<std::string, std::string> uploaded;
         nlohmann::json kitFile; ///< Kit from a file
     };
 
@@ -219,10 +219,19 @@ public:
     void LoadKits();
     void OpenKit(const std::string& id);
     void OpenKitFile(const std::string& path);
-    /// Saves the kit on sample.cloud: over `id` when given (the user's own), else as a new kit.
-    /// Without kit routes in the public API it goes to a file on this computer instead.
-    void SaveKit(const std::string& id, const std::string& title, const std::string& visibility, const nlohmann::json& data,
-                 const nlohmann::json& fileContents);
+    struct SaveRequest
+    {
+        std::string id; ///< the user's kit on sample.cloud to save over; empty = a new one
+        std::string title, visibility;
+        KitData kit;
+        nlohmann::json fileContents; ///< what a kit file holds
+        bool toFile = false;         ///< a file on this computer instead of sample.cloud
+        /// Upload the files of pads with "file:" sounds first (the user confirmed they made them or
+        /// may share them); without, those pads are empty on sample.cloud.
+        bool uploadFiles = false;
+    };
+    /// Saves the kit on sample.cloud (signed in) or to a file on this computer.
+    void SaveKit(SaveRequest request);
     void DeleteKit(const std::string& id, const std::string& path);
     void ClearKitMessage();
 

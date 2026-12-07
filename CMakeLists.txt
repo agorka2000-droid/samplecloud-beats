@@ -6,6 +6,7 @@
 #   SampleCloudBeats_clap   SampleCloud Beats.clap
 #   SampleCloudBeats_vst3   SampleCloud Beats.vst3
 #   scbeats_test_host       plays notes through the built .clap and checks what comes out (ctest)
+#   scbeats_cloud_check     the kit code against sample.cloud with the signed-in account (by hand)
 
 cmake_minimum_required(VERSION 3.21)
 # std::filesystem needs macOS 10.15.
@@ -159,6 +160,15 @@ if(SCBEATS_BUILD_TESTS)
     else()
         set(SCBEATS_CLAP_PATH "$<TARGET_FILE:SampleCloudBeats_clap>")
     endif()
+    # development check of the kit code against sample.cloud with the signed-in account: not a ctest
+    add_executable(scbeats_cloud_check tools/scbeats_cloud_check.cpp)
+    target_link_libraries(scbeats_cloud_check PRIVATE SampleCloudBeats-impl samplecloud::samplecloud)
+    target_include_directories(scbeats_cloud_check PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    if(WIN32)
+        target_compile_definitions(scbeats_cloud_check PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    set_target_properties(scbeats_cloud_check PROPERTIES FOLDER tools)
+
     add_test(NAME scbeats_render
         COMMAND scbeats_test_host "${SCBEATS_CLAP_PATH}" --out "${CMAKE_BINARY_DIR}/test_render"
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR})

@@ -613,17 +613,36 @@ json BeatsPlugin::KitFileContents() const
     return j;
 }
 
-void BeatsPlugin::SaveKit(bool asNew)
+int BeatsPlugin::LocalFilePads() const
+{
+    int n = 0;
+    for (const auto& p : m_kit.pads) n += p.IsLocalFile() ? 1 : 0;
+    return n;
+}
+
+void BeatsPlugin::SaveKit(bool asNew, bool uploadFiles)
 {
     m_kit.volume = float(ParamValue(kParamVolume));
-    const bool update = !asNew && !m_meta.id.empty() && m_meta.editable;
-    const std::string title = m_meta.title.empty() ? "Untitled kit" : m_meta.title;
-    Cloud().SaveKit(update ? m_meta.id : std::string(), title, m_meta.visibility, KitToJson(m_kit, true), KitFileContents());
-    int local = 0;
-    for (const auto& p : m_kit.pads) local += p.IsLocalFile() ? 1 : 0;
-    m_status = local ? std::to_string(local) + " pad(s) with files from this computer are saved empty on sample.cloud (uploading "
-                                                 "sounds from plugins is not possible yet)."
-                     : std::string();
+    CloudSession::SaveRequest rq;
+    rq.id = !asNew && !m_meta.id.empty() && m_meta.editable ? m_meta.id : std::string();
+    rq.title = m_meta.title.empty() ? "Untitled kit" : m_meta.title;
+    rq.visibility = m_meta.visibility;
+    rq.kit = m_kit;
+    rq.fileContents = KitFileContents();
+    rq.uploadFiles = uploadFiles;
+    m_status.clear();
+    Cloud().SaveKit(std::move(rq));
+}
+
+void BeatsPlugin::SaveKitFile()
+{
+    m_kit.volume = float(ParamValue(kParamVolume));
+    CloudSession::SaveRequest rq;
+    rq.title = m_meta.title.empty() ? "Untitled kit" : m_meta.title;
+    rq.fileContents = KitFileContents();
+    rq.toFile = true;
+    m_status.clear();
+    Cloud().SaveKit(std::move(rq));
 }
 
 void BeatsPlugin::DeleteKit()
@@ -835,6 +854,29 @@ void BeatsPlugin::OnMainThread()
                 break;
             }
             case CloudSession::Result::Type::KitSaved:
+                // pads whose files went up play the same sound under its sample.cloud id from now on
+                for (auto& p : m_kit.pads)
+                {
+                    const auto up = r.uploaded.find(p.assetId);
+                    if (up == r.uploaded.end()) continue;
+                    if (const auto s = m_sounds.find(up->first); s != m_sounds.end()) m_sounds[up->second] = s->second;
+                    if (const auto i = m_info.find(up->first); i != m_info.end()) m_info[up->second] = i->second;
+                    if (r.kit)
+                        if (const auto k = r.kit->sounds.find(up->second); k != r.kit->sounds.end() && k->second)
+                        {
+                            SoundInfo& si = m_info[up->second];
+                            si.audioUrl = k->second->audioUrl;
+                            si.previewUrl = k->second->previewUrl;
+                            if (k->second->sizeBytes) si.sizeBytes = k->second->sizeBytes;
+                        }
+                    p.assetId = up->second;
+                    rebuild = true;
+                }
+                if (r.kitId.empty() && r.kitPath.empty())
+                {
+                    if (!r.uploaded.empty()) MarkDirty(); // not saved, but the pads changed
+                    break;
+                }
                 if (!r.kitId.empty())
                 {
                     m_meta.id = r.kitId;
