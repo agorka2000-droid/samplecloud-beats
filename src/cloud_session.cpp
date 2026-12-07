@@ -433,6 +433,10 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
         if (!filters.character.empty()) q.attributes = {filters.character};
         if (!filters.genre.empty()) q.genres = {filters.genre};
         q.sort = filters.q.empty() ? "newest" : "";
+        // what a pad can load (a web copy), and, as the site's pad picker, one take per multisampled
+        // hit or note, so the list shows different sounds
+        q.webAudioOnly = true;
+        q.extra = {{"components", "representatives"}, {"variants", "one"}};
         q.limit = 50;
         q.cursor = cursor;
         auto page = m_client->SearchAssets(q);

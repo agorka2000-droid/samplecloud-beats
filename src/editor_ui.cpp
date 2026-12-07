@@ -121,7 +121,9 @@ EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), 
     for (int i = 0; i < kPads; ++i) m_seenHits[size_t(i)] = plugin.GetEngine().Hits(i);
     for (auto& f : m_flash) f = -10;
     // development aid: SCBEATS_EDITOR_VIEW=fx opens on the effects (screenshots)
+    // and SCBEATS_EDITOR_VIEW=upload with the question Save asks about the pads' own files
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "fx") == 0) m_view = View::Fx;
+    if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "upload") == 0) m_uploadAsk = true;
 }
 
 // =====================================================================================

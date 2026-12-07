@@ -8,6 +8,7 @@
 //   scbeats_cloud_check            run the checks (needs a session)
 //   scbeats_cloud_check --sign-in  sign in first (device flow: open the link and enter the code)
 
+#include "audio_file.h"
 #include "cloud_session.h"
 #include "kit.h"
 
@@ -145,6 +146,17 @@ int main(int argc, char** argv)
     if (!found || found->items.empty()) return 1;
     const sc::Asset catalog = found->items[0];
     Check(!catalog.webAudioUrl.empty(), "search: the asset has its web_audio URL");
+    // what a pad loads signed out: the web copy, decoded by the plugin's decoder
+    auto decodes = [](const std::string& url) {
+        sc::HttpRequest get;
+        get.url = url;
+        auto resp = sc::MakeDefaultTransport()->Send(get);
+        if (!resp || !resp->IsSuccess() || resp->body.empty()) return false;
+        std::string err;
+        auto audio = scbeats::DecodeAudioMemory(resp->body.data(), resp->body.size(), err);
+        return audio && audio->Seconds() > 0;
+    };
+    Check(decodes(catalog.webAudioUrl), "search: its web copy (" + catalog.webAudioFormat + ") downloads and decodes");
 
     const fs::path dir = fs::temp_directory_path() / "scbeats_cloud_check";
     fs::create_directories(dir);
@@ -235,10 +247,7 @@ int main(int argc, char** argv)
         Check(uploadedPlays, "update: the uploaded sound plays for a visitor of the kit");
         if (uploadedPlays)
         {
-            sc::HttpRequest get;
-            get.url = visitor->sounds.at(uploadedId)->audioUrl;
-            auto resp = sc::MakeDefaultTransport()->Send(get);
-            Check(resp && resp->IsSuccess() && !resp->body.empty(), "update: its web copy downloads without a token");
+            Check(decodes(visitor->sounds.at(uploadedId)->audioUrl), "update: its web copy downloads without a token and decodes");
         }
     }
 
