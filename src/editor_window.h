@@ -3,8 +3,8 @@
 // a GPU swap chain and one Dear ImGui context per plugin instance. The ImGui content itself is
 // EditorUi (editor_ui.h), shared by all platforms.
 //
-// Implementations: win32/editor_window_win32.cpp (Win32 + D3D11). Other platforms build without an
-// editor for now (editor_none.cpp): the plugin works with the host's generic parameter view.
+// Implementations: win32/editor_window_win32.cpp (Win32 + D3D11), mac/editor_window_mac.mm (NSView +
+// Metal). Linux builds without an editor for now (editor_none.cpp): the host's generic parameter view.
 
 #include <clap/clap.h>
 

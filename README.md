@@ -2,10 +2,11 @@
 
 <p align="center">
   <b>The pads of <a href="https://sample.cloud/pads">sample.cloud/pads</a> as a free, open-source instrument plugin.</b><br>
-  CLAP and VST3 for Windows; macOS and Linux build without an editor for now.
+  CLAP, VST3 and a standalone app for Windows and macOS, and an Audio Unit on macOS.
 </p>
 
 <p align="center">
+  <a href="https://sample.cloud/beats"><b>Download</b></a> ·
   <a href="https://sample.cloud/pads">sample.cloud/pads</a> ·
   <a href="https://sample.cloud/docs/">API docs</a> ·
   <a href="https://github.com/agorka2000-droid/samplecloud-player">SampleCloud Player</a> ·
@@ -14,7 +15,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/formats-CLAP%20%7C%20VST3-informational.svg" alt="CLAP, VST3">
+  <img src="https://img.shields.io/badge/formats-CLAP%20%7C%20VST3%20%7C%20AU%20%7C%20standalone-informational.svg" alt="CLAP, VST3, AU, standalone">
 </p>
 
 <p align="center"><img src="docs/images/beats.png" width="900" alt="SampleCloud Beats: the 4x4 pads of bank A on the left, the selected pad's sound with its waveform, envelope and tempo sync in the middle, and the sample.cloud sound browser on the right"></p>
@@ -56,7 +57,8 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   along: after you confirm you made the sounds or may share them, they are uploaded with the kit
   and stay unlisted, playing only in kits that use them. Signed out (or with *Save as a file* in
   the Kits menu), kits are saved as files on this computer
-  (`%LOCALAPPDATA%\sample.cloud\Beats\Kits` on Windows). Kits use the site's own format, including
+  (`%LOCALAPPDATA%\sample.cloud\Beats\Kits` on Windows,
+  `~/Library/Application Support/sample.cloud/Beats/Kits` on macOS). Kits use the site's own format, including
   the parts the plugin does not show (the sequencer pattern is kept as it is), so a kit opens the
   same on the site and in the plugin.
 - **Effects:** one selectable effect per bank and one on the master (distortion, bit crusher /
@@ -69,9 +71,27 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
 
 There is no sequencer and no metronome: the DAW is the sequencer.
 
+## Download and install
+
+Get the newest build from [sample.cloud/beats](https://sample.cloud/beats) or [Releases](https://github.com/agorka2000-droid/samplecloud-beats/releases/latest):
+
+| Platform | File | Installs |
+|---|---|---|
+| Windows 10/11 x64 | `SampleCloud-Beats-<version>-windows-x64-setup.exe` | CLAP, VST3 and the standalone app (or the same in a `.zip`) |
+| macOS 10.15+, Apple Silicon and Intel | `SampleCloud-Beats-<version>-macos.pkg` | CLAP, VST3, AU and the standalone app |
+
+The builds are not code-signed or notarized, so Windows SmartScreen and macOS Gatekeeper ask
+before the first start; [docs/install.md](docs/install.md) shows how to open them, where every part
+goes and how to uninstall.
+
+The **standalone app** is the same instrument in a window of its own, played with the mouse, the
+computer keyboard or a MIDI keyboard. Its audio and MIDI devices are in the window menu on Windows
+(right-click the title bar) and in the app menu on macOS.
+
 ## Building
 
-Windows with Visual Studio 2022 (CMake 3.21+); everything else is fetched at configure time.
+CMake 3.21+ with Visual Studio 2022 on Windows or Xcode's command-line tools on macOS; everything
+else is fetched at configure time.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -79,8 +99,16 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The plugins land in `build/plugins` (`SampleCloud Beats.clap`, `SampleCloud Beats.vst3`); copy them
-to `C:\Program Files\Common Files\CLAP` and `...\VST3`.
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+The plugins and the app land in `build/plugins` (`SampleCloud Beats.clap`, `.vst3`, `.component`
+on macOS, and the standalone `SampleCloud Beats.exe` / `.app`). `packaging/windows` (Inno Setup)
+and `packaging/macos/package.sh` turn them into the installers; `.github/workflows/release.yml`
+builds, tests and publishes both for a `v*` tag.
 
 `scbeats_test_host` loads the built `.clap` like a DAW would: it puts test sounds on pads through
 the plugin's state, plays notes offline and checks that pads play from CLAP and MIDI notes, that
@@ -93,9 +121,8 @@ the signed-in account (`--sign-in` signs in first): it saves a private test kit 
 test tone and a catalog sound, lists, opens and changes it, checks what a visitor sees, and
 deletes it. The uploaded 0.3 s tone stays in the account.
 
-On macOS and Linux the plugin builds and plays, with the host's generic parameter view: the editor
-(`src/editor_ui.cpp`) is portable, only its window (`src/win32/`) waits for a Cocoa and an X11
-version, which SampleCloud Player already has.
+On Linux the plugin builds and plays with the host's generic parameter view: the editor
+(`src/editor_ui.cpp`) is portable, only its X11 window is still missing.
 
 ## Inside
 
@@ -108,7 +135,9 @@ version, which SampleCloud Player already has.
 | `src/kit.*` | the site's kit format |
 | `src/cloud_session.*` | sign-in, search, downloads, previews, kits (background threads) |
 | `src/audio_file.*` | WAV, AIFF, FLAC, MP3 and Ogg decoding |
-| `src/editor_ui.*` | the editor |
+| `src/editor_ui.*` | the editor (Dear ImGui, the same on every platform) |
+| `src/win32/`, `src/mac/` | its window: Win32 + Direct3D 11, NSView + Metal |
+| `packaging/` | the Windows installer and the macOS package |
 | `tools/scbeats_test_host.cpp` | the test host |
 
 ## License

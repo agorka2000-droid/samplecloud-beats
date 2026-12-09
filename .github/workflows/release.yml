@@ -1,0 +1,213 @@
+# Builds SampleCloud Beats for Windows and macOS and tests what it built:
+#   Windows x64: a zip (CLAP, VST3, standalone app) and an installer (Inno Setup)
+#   macOS universal (arm64 + x86_64): an installer package with the CLAP, VST3, AU and the app
+# A tag v<version> (the version in CMakeLists.txt) publishes them as a GitHub release; a push to
+# main, to a ci/* branch or a manual run only keeps them as workflow artifacts.
+name: Build and release
+
+on:
+  push:
+    tags: ['v*']
+    branches: [main, 'ci/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        run: |
+          v=$(grep -oE 'project\(SampleCloudBeats VERSION [0-9.]+' CMakeLists.txt | awk '{print $3}')
+          [ -n "$v" ] || { echo "no version in CMakeLists.txt"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "tag $GITHUB_REF_NAME does not match the version in CMakeLists.txt ($v)"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel --target SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_standalone scbeats_test_host
+
+      - name: Test (plays notes through the built CLAP)
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Stage
+        shell: pwsh
+        run: ./packaging/windows/stage.ps1 -BuildDir build -Config Release -OutDir dist/stage
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          $name = "SampleCloud-Beats-$env:VERSION-windows-x64"
+          Copy-Item -Recurse dist/stage "dist/$name"
+          Copy-Item packaging/windows/INSTALL.txt "dist/$name/INSTALL.txt"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/DStageDir=$PWD\dist\stage" "/DOutputDir=$PWD\dist" packaging\windows\beats.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+
+      - name: Test the installer (install for everyone, play the installed CLAP, uninstall)
+        shell: pwsh
+        run: |
+          $setup = "dist/SampleCloud-Beats-$env:VERSION-windows-x64-setup.exe"
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log | Select-Object -Last 40; throw "setup exit code $($p.ExitCode)" }
+          $cf = $env:CommonProgramFiles
+          $app = "$env:ProgramFiles\SampleCloud Beats"
+          $expect = @("$cf\CLAP\SampleCloud Beats.clap",
+                      "$cf\VST3\SampleCloud Beats.vst3\Contents\x86_64-win\SampleCloud Beats.vst3",
+                      "$app\SampleCloud Beats.exe", "$app\unins000.exe", "$app\licenses\vst3sdk-LICENSE.txt",
+                      "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\SampleCloud Beats\SampleCloud Beats.lnk")
+          foreach ($f in $expect) { if (-not (Test-Path $f)) { throw "not installed: $f" } else { "installed: $f" } }
+          & build\Release\scbeats_test_host.exe "$cf\CLAP\SampleCloud Beats.clap" --out installed_render
+          if ($LASTEXITCODE -ne 0) { throw "the installed CLAP failed the test host ($LASTEXITCODE)" }
+          $u = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "uninstall exit code $($u.ExitCode)" }
+          Start-Sleep 3
+          foreach ($f in $expect) { if (Test-Path $f) { throw "left after uninstall: $f" } }
+          "uninstalled"
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-ChildItem dist/* -File -Include *.zip, *.exe | ForEach-Object {
+            "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower())  $($_.Name)" | Set-Content -Encoding ascii "$($_.FullName).sha256"
+          }
+          Get-ChildItem dist -File | Select-Object Name, Length | Format-Table -AutoSize
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SampleCloud-Beats-${{ env.VERSION }}-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.sha256
+
+  macos:
+    needs: version
+    # Intel: the arm64 runners are often out of capacity. The build is universal either way.
+    runs-on: macos-15-intel
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (universal binary)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake --build build --parallel --target SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_auv2 SampleCloudBeats_standalone scbeats_test_host -- -k 2>&1 | tee build.log || {
+            # every compiler and linker error as an annotation (readable without the full log)
+            grep -E "error:|ld: " build.log | sort -u | head -25 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
+            grep -E -B1 -A10 "Undefined symbols|duplicate symbol" build.log | grep -vE "^\s*$" | head -40 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
+            exit 1
+          }
+
+      - name: Test (plays notes through the built CLAP)
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package
+        run: |
+          chmod +x packaging/macos/package.sh
+          packaging/macos/package.sh build "$VERSION" dist
+
+      - name: Test the package (install, play the installed CLAP, validate the AU)
+        run: |
+          pkg="dist/SampleCloud-Beats-$VERSION-macos.pkg"
+          pkgutil --payload-files "$pkg" | grep -E '\.(clap|vst3|component|app)$' || true
+          sudo installer -pkg "$pkg" -target /
+          for b in "/Library/Audio/Plug-Ins/CLAP/SampleCloud Beats.clap" "/Library/Audio/Plug-Ins/VST3/SampleCloud Beats.vst3" \
+                   "/Library/Audio/Plug-Ins/Components/SampleCloud Beats.component" "/Applications/SampleCloud Beats.app"; do
+            [ -d "$b" ] || { echo "not installed: $b"; exit 1; }
+            codesign --verify --strict "$b" && echo "installed and signed: $b"
+          done
+          build/scbeats_test_host "/Library/Audio/Plug-Ins/CLAP/SampleCloud Beats.clap" --out installed_render > host.log 2>&1 || {
+            grep -E "FAIL|fail" host.log | head -20 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
+            tail -5 host.log | while IFS= read -r line; do echo "::error::${line:0:900}"; done
+            exit 1
+          }
+          tail -2 host.log
+          # the other half of the universal binary, where this Mac can run it (Rosetta on Apple Silicon)
+          other=$([ "$(uname -m)" = arm64 ] && echo x86_64 || echo arm64)
+          if arch -$other /usr/bin/true 2>/dev/null; then arch -$other build/scbeats_test_host "/Library/Audio/Plug-Ins/CLAP/SampleCloud Beats.clap" --out installed_render_$other; fi
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aumu ScBt SmCl > auval.log 2>&1 || {
+            # what auval objected to, as annotations (readable without the full log)
+            # the lines before the first error, in one annotation (a step shows only ten of them)
+            n=$(grep -nE "ERROR|FAIL" auval.log | head -1 | cut -d: -f1)
+            ctx=$(sed -n "$(( n > 60 ? n - 60 : 1 )),$(( n + 3 ))p" auval.log | cut -c1-160 | awk '{printf "%s%%0A", $0}')
+            echo "::error title=auval::${ctx:0:60000}"
+            exit 1
+          }
+          tail -5 auval.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SampleCloud-Beats-${{ env.VERSION }}-macos
+          path: |
+            dist/*.pkg
+            dist/*.sha256
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: SampleCloud-Beats-*
+          merge-multiple: true
+          path: dist
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          SampleCloud Beats ${VERSION}: the pads of [sample.cloud/pads](https://sample.cloud/pads) as a CLAP, VST3 and AU instrument, and as a standalone app.
+
+          **Windows 10/11 x64**
+          - \`SampleCloud-Beats-${VERSION}-windows-x64-setup.exe\`: the installer. It puts the CLAP into \`C:\\Program Files\\Common Files\\CLAP\`, the VST3 into \`C:\\Program Files\\Common Files\\VST3\` and the standalone app into Program Files, with a Start menu entry and an uninstaller. "Install for me only" uses \`%LOCALAPPDATA%\\Programs\\Common\` and needs no admin rights.
+          - \`SampleCloud-Beats-${VERSION}-windows-x64.zip\`: the same files to copy by hand (\`INSTALL.txt\`).
+          - Not code-signed: SmartScreen may say "Windows protected your PC". Click **More info**, then **Run anyway**.
+
+          **macOS 10.15 or later, Apple Silicon and Intel**
+          - \`SampleCloud-Beats-${VERSION}-macos.pkg\`: installs the CLAP, VST3 and AU into \`/Library/Audio/Plug-Ins\` and the app into \`/Applications\` (Customize picks among them).
+          - Not notarized by Apple: double-clicking the package says it "cannot be opened". Right-click (Control-click) it and choose **Open**, then **Open** again; or open it once, then **System Settings > Privacy & Security > Open Anyway**. Details: [docs/install.md](https://github.com/${{ github.repository }}/blob/v${VERSION}/docs/install.md).
+
+          Sounds from the catalog play without an account; saving kits on sample.cloud needs a free account. \`.sha256\` files have the checksums.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "${{ github.repository }}" \
+            --title "SampleCloud Beats $VERSION" --notes-file notes.md

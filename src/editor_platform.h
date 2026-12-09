@@ -1,6 +1,6 @@
 #pragma once
-// OS services the editor needs. One implementation per platform (win32/editor_platform_win32.cpp;
-// editor_none.cpp elsewhere for now).
+// OS services the editor needs. One implementation per platform (win32/editor_platform_win32.cpp,
+// mac/editor_platform_mac.mm; editor_none.cpp on Linux for now).
 
 #include <string>
 #include <vector>

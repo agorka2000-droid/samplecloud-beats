@@ -30,7 +30,8 @@ public:
     EditorUi(BeatsPlugin& plugin, void* nativeWindow);
 
     /// (Re)builds fonts and style for a DPI scale. Call with the context current, before a frame.
-    void SetupFontsAndStyle(float scale);
+    /// rasterizerDensity: pixels per layout unit where the layout is in points (macOS Retina: 2).
+    void SetupFontsAndStyle(float scale, float rasterizerDensity = 1.0f);
     /// One ImGui frame (between NewFrame and Render).
     void Frame();
     /// Actions that run a native modal loop (file dialog). Call after the frame was rendered.

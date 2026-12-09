@@ -130,13 +130,14 @@ EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), 
 // fonts, style
 // =====================================================================================
 
-void EditorUi::SetupFontsAndStyle(float scale)
+void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
 {
     m_scale = scale;
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
     ImFontConfig cfg;
     cfg.FontDataOwnedByAtlas = false;
+    cfg.RasterizerDensity = rasterizerDensity; // glyphs at the display's pixel density (Retina)
     auto addFont = [&](EmbeddedFile file, float px) -> ImFont* {
         ImFont* f = io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(file.data), int(file.size), px * scale, &cfg,
                                                    io.Fonts->GetGlyphRangesCyrillic());
@@ -144,6 +145,7 @@ void EditorUi::SetupFontsAndStyle(float scale)
         {
             ImFontConfig def;
             def.SizePixels = px * scale;
+            def.RasterizerDensity = rasterizerDensity;
             f = io.Fonts->AddFontDefault(&def);
         }
         return f;

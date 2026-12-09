@@ -70,7 +70,15 @@ if(WIN32)
         ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
     target_link_libraries(scbeats_imgui PUBLIC d3d11 dxgi d3dcompiler dwmapi)
 elseif(APPLE)
-    target_sources(scbeats_imgui PRIVATE ${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm)
+    # Metal renderer only: the editor's own NSView feeds the input (src/mac/editor_window_mac.mm).
+    # imgui_impl_osx is left out because its app-wide event monitor is not safe inside a plugin host.
+    set(_scbeats_metal ${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm)
+    target_sources(scbeats_imgui PRIVATE ${_scbeats_metal})
+    # Objective-C class names are process-wide: give the backend's classes names of our own, so that
+    # another plugin with its own copy of Dear ImGui in the same host cannot collide with them.
+    string(REPLACE "." "_" SCBEATS_OBJC_SUFFIX "${PROJECT_VERSION}")
+    set_source_files_properties(${_scbeats_metal} PROPERTIES COMPILE_DEFINITIONS
+        "MetalBuffer=SCBEATS_MetalBuffer_${SCBEATS_OBJC_SUFFIX};FramebufferDescriptor=SCBEATS_FramebufferDescriptor_${SCBEATS_OBJC_SUFFIX};MetalContext=SCBEATS_MetalContext_${SCBEATS_OBJC_SUFFIX}")
     target_compile_options(scbeats_imgui PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(scbeats_imgui PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Foundation")
 else()

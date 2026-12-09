@@ -8,6 +8,8 @@ binary releases must carry their license texts.
 | [clap-wrapper](https://github.com/free-audio/clap-wrapper) | fetched by CMake | MIT |
 | [CLAP SDK](https://github.com/free-audio/clap) | fetched by clap-wrapper | MIT |
 | [VST 3 SDK](https://github.com/steinbergmedia/vst3sdk) 3.8 | fetched by clap-wrapper | MIT |
+| [AudioUnitSDK](https://github.com/apple/AudioUnitSDK) (Audio Unit, macOS) | fetched by clap-wrapper | Apache 2.0 |
+| [Windows Implementation Libraries](https://github.com/microsoft/wil) (standalone app, Windows) | fetched by clap-wrapper | MIT |
 | [Dear ImGui](https://github.com/ocornut/imgui) | fetched by CMake | MIT |
 | [samplecloud-cpp](https://github.com/agorka2000-droid/samplecloud-cpp) | fetched by CMake | MIT |
 | [JSON for Modern C++](https://github.com/nlohmann/json) | fetched by samplecloud-cpp | MIT |

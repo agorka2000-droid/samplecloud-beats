@@ -5,13 +5,18 @@
 #   SampleCloudBeats-impl   static library with the whole plugin (CLAP API)
 #   SampleCloudBeats_clap   SampleCloud Beats.clap
 #   SampleCloudBeats_vst3   SampleCloud Beats.vst3
+#   SampleCloudBeats_auv2   SampleCloud Beats.component (macOS)
+#   SampleCloudBeats_standalone   SampleCloud Beats.exe / .app: the plugin with audio and MIDI settings
 #   scbeats_test_host       plays notes through the built .clap and checks what comes out (ctest)
 #   scbeats_cloud_check     the kit code against sample.cloud with the signed-in account (by hand)
+#
+# Windows and macOS have the editor; Linux builds without one. On macOS build a universal binary with
+# -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64". Packaging: packaging/windows, packaging/macos.
 
 cmake_minimum_required(VERSION 3.21)
 # std::filesystem needs macOS 10.15.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(SampleCloudBeats VERSION 0.1.0 LANGUAGES C CXX)
+project(SampleCloudBeats VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +25,11 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 # Static MSVC runtime: the plugin needs no VC++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+if(APPLE)
+    enable_language(OBJC OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 17)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+endif()
 
 include(cmake/Dependencies.cmake)
 
@@ -29,6 +39,7 @@ set(SCBEATS_ID "cloud.sample.beats")
 set(SCBEATS_VENDOR "sample.cloud")
 set(SCBEATS_AUTHOR "Oleg Sharonov")
 set(SCBEATS_URL "https://sample.cloud/pads")
+set(SCBEATS_DEFAULT_SIZE "1280x760") # EditorWindow::kDefaultWidth / kDefaultHeight
 # Public OAuth client of the official sample.cloud plugins (device flow, no secret). Modified builds
 # that sign in to sample.cloud should ask for a client id of their own (see TRADEMARKS.md).
 set(SCBEATS_OAUTH_CLIENT_ID "app_01M936G6Y5F4ZV20508K5Y4NCC" CACHE STRING "sample.cloud OAuth client id")
@@ -76,16 +87,19 @@ set(SCBEATS_SOURCES
     src/stretch.h
 )
 
-if(WIN32)
+if(WIN32 OR APPLE)
     list(APPEND SCBEATS_SOURCES
         src/editor_ui.cpp
         src/editor_ui.h
         src/embedded_files.h
-        ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp
-        src/win32/editor_platform_win32.cpp
-        src/win32/editor_window_win32.cpp)
+        ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp)
+endif()
+if(WIN32)
+    list(APPEND SCBEATS_SOURCES src/win32/editor_platform_win32.cpp src/win32/editor_window_win32.cpp)
+elseif(APPLE)
+    list(APPEND SCBEATS_SOURCES src/mac/editor_platform_mac.mm src/mac/editor_window_mac.mm)
 else()
-    # macOS and Linux: no editor window yet (the UI itself is portable ImGui).
+    # Linux: no editor window yet (the UI itself is portable ImGui).
     message(STATUS "SampleCloud Beats: building without a GUI on this platform")
     list(APPEND SCBEATS_SOURCES src/editor_none.cpp)
 endif()
@@ -98,6 +112,13 @@ target_link_libraries(SampleCloudBeats-impl
 if(WIN32)
     target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui ole32 shell32 uuid)
     target_compile_definitions(SampleCloudBeats-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+elseif(APPLE)
+    find_package(Threads REQUIRED)
+    target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui Threads::Threads
+        "-framework Cocoa" "-framework Metal" "-framework QuartzCore")
+    target_compile_options(SampleCloudBeats-impl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    # Objective-C class names are process-wide: suffix them with the version (editor_window_mac.mm).
+    target_compile_definitions(SampleCloudBeats-impl PRIVATE SCBEATS_OBJC_SUFFIX=_${SCBEATS_OBJC_SUFFIX})
 else()
     find_package(Threads REQUIRED)
     target_link_libraries(SampleCloudBeats-impl PRIVATE Threads::Threads)
@@ -130,8 +151,12 @@ make_clapfirst_plugins(
     AUV2_MANUFACTURER_CODE "SmCl"
     AUV2_SUBTYPE_CODE "ScBt"
     AUV2_INSTRUMENT_TYPE "aumu"
+    # the app: clap-wrapper's standalone host (audio and MIDI settings) around the plugin
+    STANDALONE_CONFIGURATIONS standalone "${SCBEATS_NAME}" "${SCBEATS_ID}"
+    STANDALONE_WINDOW_SIZE "${SCBEATS_DEFAULT_SIZE}"
+    STANDALONE_BACKGROUND_COLOR "#0D1015"
 )
-foreach(t SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_auv2 SampleCloudBeats_all)
+foreach(t SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_auv2 SampleCloudBeats_standalone SampleCloudBeats_all)
     if(TARGET ${t})
         set_target_properties(${t} PROPERTIES FOLDER plugin)
     endif()

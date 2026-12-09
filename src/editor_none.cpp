@@ -1,4 +1,4 @@
-// Platforms without an editor yet (macOS, Linux): the plugin runs with the host's generic
+// Platforms without an editor yet (Linux): the plugin runs with the host's generic
 // parameter view. The editor (EditorUi) is portable Dear ImGui; only a window is missing.
 
 #include "editor_platform.h"
