@@ -1010,7 +1010,10 @@ void BeatsPlugin::FlushUiEvents(const clap_output_events* out)
             pv.port_index = -1;
             pv.channel = -1;
             pv.key = -1;
-            pv.value = ev.value;
+            // The value now, not the one queued: the queue can sit for a while (no process, no
+            // flush), and the host may have set the parameter since. Sending the queued value
+            // would undo the host's change (auval: "did not retain set value when Initialized").
+            pv.value = ParamValue(ev.param);
             out->try_push(out, &pv.header);
         }
         else
