@@ -157,11 +157,11 @@ void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
         }
         return f;
     };
-    m_fontRegular = addFont(embedded::FontRegular(), 15.0f);
-    m_fontSmall = addFont(embedded::FontRegular(), 13.0f);
-    m_fontTitle = addFont(embedded::FontMedium(), 21.0f);
-    m_fontLabel = addFont(embedded::FontSemiBold(), 11.5f);
-    m_fontLcd = addFont(embedded::FontMedium(), 17.0f);
+    m_fontRegular = addFont(embedded::FontRegular(), 16.0f);
+    m_fontSmall = addFont(embedded::FontRegular(), 14.0f);
+    m_fontTitle = addFont(embedded::FontMedium(), 22.0f);
+    m_fontLabel = addFont(embedded::FontSemiBold(), 12.5f);
+    m_fontLcd = addFont(embedded::FontMedium(), 18.0f);
     io.FontDefault = m_fontRegular;
     io.Fonts->Build();
 
@@ -1597,7 +1597,17 @@ void EditorUi::DrawLcd(float x, float y, float w, float h)
                                                                                                         : "This sound is not available any more.";
         statusColor = kWarnColor;
     }
-    TextClipped(m_fontSmall, x + m, y + PX(68), w - m * 2, statusColor, line);
+    bool failed = false;
+    if (m_v && p.HasSound() && !p.IsLocalFile())
+        if (const auto it = m_v->sounds.find(p.assetId); it != m_v->sounds.end() && it->second.state == CloudSession::SoundState::Failed &&
+                                                          !it->second.needsSignIn)
+            failed = true;
+    TextClipped(m_fontSmall, x + m, y + PX(68), w - m * 2 - (failed ? PX(64) : 0), statusColor, line);
+    if (failed && Button("retrysound", "Retry", x + w - m - PX(58), y + PX(64), PX(58), PX(22)))
+    {
+        const SoundInfo* si = m_plugin.Info(p.assetId);
+        m_plugin.Cloud().RequestSound(p.assetId, si ? *si : SoundInfo{}, true);
+    }
 }
 
 void EditorUi::DrawWaveform(float x, float y, float w, float h)
@@ -1613,6 +1623,9 @@ void EditorUi::DrawWaveform(float x, float y, float w, float h)
     if (peaks.empty())
     {
         const char* t = p.HasSound() ? "Loading the sound..." : "No sound";
+        if (p.HasSound() && m_v)
+            if (const auto it = m_v->sounds.find(p.assetId); it != m_v->sounds.end() && it->second.state == CloudSession::SoundState::Failed)
+                t = "The sound did not load: see why above";
         const float tw = TextWidth(m_fontSmall, t);
         dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + (w - tw) * 0.5f, mid - m_fontSmall->FontSize * 0.5f), Col(kDimColor), t);
         return;
@@ -2284,27 +2297,31 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         cy += m_fontSmall->FontSize + PX(4);
     }
 
-    // the prompt
+    // the prompt (and the lyrics), in the regular size: what is typed should be easy to read
+    ImGui::PushFont(m_fontRegular);
+    const float promptH = PX(66), lyricsH = PX(52);
     ImGui::SetCursorScreenPos(ImVec2(x, cy));
     {
         const ImGuiStyle& st = ImGui::GetStyle();
         float wrapW = w - st.FramePadding.x * 2 - st.ScrollbarSize - PX(2);
         WrapSpaces(m_genPrompt, int(std::strlen(m_genPrompt)), wrapW); // text put in from outside
-        if (ImGui::InputTextMultiline("##genprompt", m_genPrompt, sizeof m_genPrompt, ImVec2(w, PX(50)),
+        if (ImGui::InputTextMultiline("##genprompt", m_genPrompt, sizeof m_genPrompt, ImVec2(w, promptH),
                                       ImGuiInputTextFlags_CallbackEdit | ImGuiInputTextFlags_CallbackAlways, WrapCallback, &wrapW))
             m_genRecipe = -1;
     }
     if (m_genPrompt[0] == 0)
-        dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor),
+        dl->AddText(m_fontRegular, m_fontRegular->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor),
                     model && !model->examples.empty() ? ("e.g. " + model->examples.front()).substr(0, 60).c_str() : "Describe any sound you want, in English");
-    cy += PX(50) + PX(4);
+    cy += promptH + PX(4);
     if (model && model->lyrics)
     {
         ImGui::SetCursorScreenPos(ImVec2(x, cy));
-        ImGui::InputTextMultiline("##genlyrics", m_genLyrics, sizeof m_genLyrics, ImVec2(w, PX(40)));
-        if (m_genLyrics[0] == 0) dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor), "Lyrics");
-        cy += PX(40) + PX(4);
+        ImGui::InputTextMultiline("##genlyrics", m_genLyrics, sizeof m_genLyrics, ImVec2(w, lyricsH));
+        if (m_genLyrics[0] == 0)
+            dl->AddText(m_fontRegular, m_fontRegular->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor), "Lyrics");
+        cy += lyricsH + PX(4);
     }
+    ImGui::PopFont();
 
     // ideas: hints that fill in the prompt (and pick a model that suits them); anything else goes too
     {
@@ -2927,6 +2944,14 @@ void EditorUi::DrawStatus(const CloudSession::View& v, float x, float y, float w
     }
     else if (!m_plugin.Status().empty())
         text = m_plugin.Status();
+    else if (const int loading = int(std::count_if(v.sounds.begin(), v.sounds.end(),
+                                                   [](const auto& s) { return s.second.state == CloudSession::SoundState::Loading; }));
+             loading > 0)
+    {
+        // the sounds come one after the other: how many are still to come
+        text = "Loading sounds: " + std::to_string(loading) + (loading == 1 ? " is" : " are") + " still to come.";
+        color = 0x6fa7c8;
+    }
     else if (!v.accountMessage.empty() && v.account != CloudSession::Account::SigningIn)
         text = v.accountMessage;
     else
@@ -2945,10 +2970,17 @@ void EditorUi::DrawHelp()
         m_helpOpen = false;
     }
     const ImVec2 size = ImGui::GetIO().DisplaySize;
-    ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(PX(520), 0));
+    auto Point = [](const char* text) { // a bullet point that wraps
+        ImGui::Bullet();
+        ImGui::TextWrapped("%s", text);
+    };
+    // as wide as fits the window, and centred in it (also when the window gets smaller)
+    const float pw = std::min(PX(560), size.x - PX(24));
+    ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, size.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(pw, 0));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(pw, size.y - PX(24)));
     if (!ImGui::BeginPopup("help")) return;
-    ImGui::PushTextWrapPos(PX(500));
+    ImGui::PushTextWrapPos(0.0f); // wrap at the window's edge
     ImGui::PushFont(m_fontTitle);
     ImGui::Text("SampleCloud Beats");
     ImGui::PopFont();
@@ -2970,25 +3002,27 @@ void EditorUi::DrawHelp()
         }
         ImGui::Spacing();
     }
-    ImGui::BulletText("Play: click a pad (higher on the pad is louder), the keys Z X C V / A S D F / Q W E R / 1 2 3 4, or MIDI notes. "
+    Point("Play: click a pad (higher on the pad is louder), the keys Z X C V / A S D F / Q W E R / 1 2 3 4, or MIDI notes. "
                       "Bank A starts at note 36 (C2 here, C1 in some DAWs), the General MIDI kick; a note plays every pad set to it, in any bank.");
-    ImGui::BulletText("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "
+    Point("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "
                       "or drag it onto a pad. Drop audio files from your computer on a pad: several fill the pads after it.");
-    ImGui::BulletText("Favorites and votes (signed in): the heart saves a sound for you; the thumbs are a public like or dislike.\n"
+    Point("Favorites and votes (signed in): the heart saves a sound for you; the thumbs are a public like or dislike. "
                       "Above the list: All sounds, No dislikes (hides what you disliked) or only your Favorites.");
-    ImGui::BulletText("Pads: Alt-drag a pad onto another to move its sound (the two trade), Ctrl-drag (Cmd on a Mac) to copy it;\n"
+    Point("Pads: Alt-drag a pad onto another to move its sound (the two trade), Ctrl-drag (Cmd on a Mac) to copy it; "
                       "over a bank button, that bank opens. Right-click a pad for more.");
-    ImGui::BulletText("Tempo sync: loops follow the host's tempo (Host) or the kit's own. Pitch speeds the loop up like a record; "
+    Point("Tempo sync: loops follow the host's tempo (Host) or the kit's own. Pitch speeds the loop up like a record; "
                       "Slice and Stretch keep its pitch.");
-    ImGui::BulletText("FX: one effect per bank and one on the master, then delay, reverb and the compressor / limiter. "
+    Point("FX: one effect per bank and one on the master, then delay, reverb and the compressor / limiter. "
                       "Every knob is a host parameter you can automate.");
-    ImGui::BulletText("Kits: Save keeps the kit on sample.cloud when you are signed in (Private, Unlisted or Public), "
+    Point("Kits: Save keeps the kit on sample.cloud when you are signed in (Private, Unlisted or Public), "
                       "as a file on this computer otherwise; the Kits menu opens both and saves files too. "
                       "Pads with files from your computer can be uploaded with the kit: they stay unlisted and play only in your kits.");
     ImGui::Spacing();
     if (ImGui::Button("sample.cloud/pads")) platform::OpenUrl("https://sample.cloud/pads");
     ImGui::SameLine();
     if (ImGui::Button("Source code")) platform::OpenUrl("https://github.com/agorka2000-droid/samplecloud-beats");
+    ImGui::SameLine();
+    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
     ImGui::PopTextWrapPos();
     ImGui::EndPopup();
 }

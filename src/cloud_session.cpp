@@ -156,8 +156,10 @@ std::string Lower(std::string s)
 }
 
 /// Downloads a public URL to a file (through a .part file).
-bool DownloadTo(const std::string& url, const fs::path& file, std::string& error)
+bool DownloadTo(const std::string& url, const fs::path& file, std::string& error,
+                const std::function<void(int64_t)>& onBytes = nullptr)
 {
+    int64_t got = 0, told = 0;
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
     fs::path part = file;
@@ -176,6 +178,12 @@ bool DownloadTo(const std::string& url, const fs::path& file, std::string& error
             rq,
             [&](const char* data, size_t size) {
                 out.write(data, std::streamsize(size));
+                got += int64_t(size);
+                if (onBytes && got - told >= 256 * 1024)
+                {
+                    told = got;
+                    onBytes(got);
+                }
                 return bool(out);
             },
             nullptr);
@@ -708,7 +716,13 @@ void CloudSession::RequestSound(const std::string& assetId, const SoundInfo& inf
     if (!SafeId(assetId)) return;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (!retry && m_requested.count(assetId)) return;
+        // asked for before: again only if it was loaded (the plugin let it go when no pad used it,
+        // and a kit that uses it is back); one loading or failed is not asked for again
+        if (!retry && m_requested.count(assetId))
+        {
+            const auto it = m_view.sounds.find(assetId);
+            if (it == m_view.sounds.end() || it->second.state != SoundState::Ready) return;
+        }
         m_requested.insert(assetId);
     }
     SetSound(assetId, SoundState::Loading, "Loading...");
@@ -770,10 +784,24 @@ void CloudSession::LoadSoundNow(const std::string& assetId, const SoundInfo& inf
     std::error_code ec;
     if (fs::is_regular_file(web, ec)) return (void)decode(web);
 
-    // 3. signed in: into the user's library and downloaded, like Player does
-    if (m_client->IsSignedIn())
+    // 4. the site's web copy: lossless (FLAC), what the site's pads play, and no bigger than it has
+    // to be; the original only when there is none
+    std::string webError;
+    if (!info.audioUrl.empty())
     {
         SetSound(assetId, SoundState::Loading, "Downloading...");
+        auto progress = [&](int64_t got) {
+            char b[64];
+            std::snprintf(b, sizeof b, "Downloading... %.1f MB", double(got) / (1024.0 * 1024.0));
+            SetSound(assetId, SoundState::Loading, b);
+        };
+        if (DownloadTo(info.audioUrl, web, webError, progress)) return (void)decode(web);
+    }
+
+    // 5. signed in: the original, into the user's library (shared with Player)
+    if (m_client->IsSignedIn())
+    {
+        SetSound(assetId, SoundState::Loading, "Downloading the original...");
         auto acquired = m_client->Acquire(sc::Target::Asset(assetId), acceptTerms);
         if (!acquired && acquired.error().Is("terms_not_accepted"))
         {
@@ -788,49 +816,35 @@ void CloudSession::LoadSoundNow(const std::string& assetId, const SoundInfo& inf
             m_waitingForTerms.emplace_back(assetId, info);
             return;
         }
-        if (acquired)
-        {
-            auto installed = m_client->Install(sc::Target::Asset(assetId), lib, {});
-            if (installed)
-            {
-                fs::path main = installed->MainFile();
-                if (main.empty())
-                    for (const auto& f : installed->manifest.files)
-                        if (IsAudioFileName(f.path) && installed->report.files.count(f.path))
-                            if (auto p = lib.FilePath(installed->state, f.path))
-                            {
-                                main = *p;
-                                break;
-                            }
-                if (!main.empty()) return (void)decode(main);
-                SetSound(assetId, SoundState::Failed, "The download has no audio file");
-                return;
-            }
-            HandleSignedOutError(installed.error());
-            if (info.audioUrl.empty())
-            {
-                SetSound(assetId, SoundState::Failed, Friendly(installed.error()));
-                return;
-            }
-        }
-        else
+        if (!acquired)
         {
             HandleSignedOutError(acquired.error());
-            if (info.audioUrl.empty())
-            {
-                SetSound(assetId, SoundState::Failed, Friendly(acquired.error()));
-                return;
-            }
+            SetSound(assetId, SoundState::Failed, webError.empty() ? Friendly(acquired.error()) : "Could not download: " + webError);
+            return;
         }
+        auto installed = m_client->Install(sc::Target::Asset(assetId), lib, {});
+        if (!installed)
+        {
+            HandleSignedOutError(installed.error());
+            SetSound(assetId, SoundState::Failed, webError.empty() ? Friendly(installed.error()) : "Could not download: " + webError);
+            return;
+        }
+        fs::path main = installed->MainFile();
+        if (main.empty())
+            for (const auto& f : installed->manifest.files)
+                if (IsAudioFileName(f.path) && installed->report.files.count(f.path))
+                    if (auto p = lib.FilePath(installed->state, f.path))
+                    {
+                        main = *p;
+                        break;
+                    }
+        if (!main.empty()) return (void)decode(main);
+        SetSound(assetId, SoundState::Failed, "The download has no audio file");
+        return;
     }
-
-    // 4. the site's web copy (a kit's sound)
-    if (!info.audioUrl.empty())
+    if (!webError.empty())
     {
-        SetSound(assetId, SoundState::Loading, "Downloading...");
-        std::string err;
-        if (DownloadTo(info.audioUrl, web, err)) return (void)decode(web);
-        SetSound(assetId, SoundState::Failed, "Could not download: " + err);
+        SetSound(assetId, SoundState::Failed, "Could not download: " + webError);
         return;
     }
     SetSound(assetId, SoundState::Failed, "Sign in to play", true);

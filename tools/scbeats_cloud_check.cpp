@@ -9,6 +9,7 @@
 //   scbeats_cloud_check --sign-in  sign in first (device flow: open the link and enter the code)
 //   scbeats_cloud_check --generate generate a sound onto a pad (then deletes the generation)
 //   scbeats_cloud_check --marks    favorite and dislike a sound, see the filters, then take both back
+//   scbeats_cloud_check --kit "<title>"  open one of your kits and time how each of its sounds loads
 
 #include "audio_file.h"
 #include "cloud_session.h"
@@ -204,6 +205,72 @@ void Marks(CloudSession& s, const std::string& id, bool& fav, int& vote)
     });
 }
 
+/// --kit: opens the user's kit of that title and loads its sounds one by one, as the plugin does,
+/// printing how long each takes and what it ends as. Changes nothing (sounds go into the library).
+int KitLoadChecks(CloudSession& s, const std::string& title)
+{
+    s.LoadKits();
+    std::string id;
+    WaitFor(s, [&](const CloudSession::View& v) {
+        for (const auto& k : v.myKits)
+            if (id.empty() && k.title == title) id = k.id;
+        return v.kitsLoaded;
+    }, 60);
+    Check(!id.empty(), "kit found: " + title);
+    if (id.empty()) return 1;
+    s.OpenKit(id);
+    auto opened = WaitResult(s, CloudSession::Result::Type::Kit, 60);
+    Check(opened && opened->kit, "kit opened");
+    if (!opened || !opened->kit) return 1;
+    const auto& kit = *opened->kit;
+    std::printf("      %zu sounds\n", kit.sounds.size());
+    for (const auto& [assetId, ks] : kit.sounds)
+    {
+        scbeats::SoundInfo info;
+        if (ks)
+        {
+            info.title = ks->title;
+            info.audioUrl = ks->audioUrl;
+            info.previewUrl = ks->previewUrl;
+            info.sizeBytes = ks->sizeBytes;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        s.RequestSound(assetId, info, true);
+        std::string msg, last;
+        CloudSession::SoundState st = CloudSession::SoundState::Loading;
+        WaitFor(s, [&](const CloudSession::View& v) {
+            auto it = v.sounds.find(assetId);
+            if (it == v.sounds.end()) return false;
+            st = it->second.state;
+            msg = it->second.message;
+            if (msg != last)
+            {
+                std::printf("      %6.1f s  %s: %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                            assetId.c_str(), msg.c_str());
+                std::fflush(stdout);
+                last = msg;
+            }
+            return st != CloudSession::SoundState::Loading;
+        }, 300);
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("%s  %6.1f s  %s  %s%s%s\n", st == CloudSession::SoundState::Ready ? "ok  " : "FAIL", secs, assetId.c_str(),
+                    ks ? ks->title.c_str() : "(no details)", msg.empty() ? "" : "  -- ", msg.c_str());
+        if (st != CloudSession::SoundState::Ready) ++g_failed;
+        std::fflush(stdout);
+    }
+    // a kit opened again after the plugin let its sounds go: asked for again (not as a retry), they come again
+    if (!kit.sounds.empty())
+    {
+        while (s.TakeResults().size()) {}
+        const std::string again = kit.sounds.begin()->first;
+        s.RequestSound(again, {}, false);
+        auto r = WaitResult(s, CloudSession::Result::Type::Sound, 60);
+        Check(r && r->assetId == again && r->audio, "a sound loaded before comes again when a kit asks for it again");
+    }
+    std::printf(g_failed ? "%d sound(s) did not load\n" : "all sounds loaded\n", g_failed);
+    return g_failed ? 1 : 0;
+}
+
 /// --marks: favorites and votes as the browser uses them; the account ends as it began.
 int MarkChecks(CloudSession& s)
 {
@@ -291,6 +358,7 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--generate") == 0) return GenerateChecks(s);
         else if (std::strcmp(argv[i], "--marks") == 0) return MarkChecks(s);
+        else if (std::strcmp(argv[i], "--kit") == 0 && i + 1 < argc) return KitLoadChecks(s, argv[i + 1]);
 
     // an anonymous client: what visitors see
     sc::ClientConfig anonCfg;

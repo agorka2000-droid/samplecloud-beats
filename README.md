@@ -51,9 +51,11 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   Stretch keep the pitch and are rendered in the background, so playing never waits.
 - **The catalog in the plugin:** search, one-shots or loops, instrument, character and genre.
   Click a sound to hear its preview, double-click it or drag it onto a pad: it plays in full
-  quality (the lossless web copy) without signing in. Signed in, sounds come as originals into
-  the sample.cloud library on your computer, shared with SampleCloud Player and the command-line
-  client; one sign-in serves both plugins.
+  quality from the lossless web copy (FLAC, what the site's pads play), signed in or not. A sound
+  already in the sample.cloud library on your computer (shared with SampleCloud Player and the
+  command-line client) plays from there; the original is downloaded into it only when a sound has
+  no web copy. While sounds load, the status line says how many are still to come and a pad shows
+  how much has come; one that fails says why, with Retry. One sign-in serves both plugins.
 - **Sized for your screen:** the editor follows the host's scale, or on Windows the monitor's DPI
   when the host gives none (and again when the window moves to another monitor). On top of that,
   *Interface size* in the ? window (100 % to 200 %) makes everything bigger, the same in every
