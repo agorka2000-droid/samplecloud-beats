@@ -96,7 +96,12 @@ float NormToGain(float n) { return std::round((n * 72.0f - 60.0f) * 10.0f) / 10.
 float PanToNorm(float p) { return (p + 1.0f) * 0.5f; }
 float NormToPan(float n) { return std::round((n * 2.0f - 1.0f) * 100.0f) / 100.0f; }
 float TuneToNorm(float t) { return (t + 48.0f) / 96.0f; }
-float NormToTune(float n) { return std::round((n * 96.0f - 48.0f) * 10.0f) / 10.0f; }
+// in semitones; with Shift held finer, in tenths
+float NormToTune(float n)
+{
+    const float t = n * 96.0f - 48.0f;
+    return ImGui::GetIO().KeyShift ? std::round(t * 10.0f) / 10.0f : std::round(t);
+}
 float Same(float v) { return v; }
 // filter cutoff: across 20 Hz ... 20 kHz on a log scale; resonance: the peak's height in dB
 float HzToNorm(float hz) { return std::log(std::clamp(hz, kFilterMinHz, kFilterMaxHz) / kFilterMinHz) / std::log(kFilterMaxHz / kFilterMinHz); }
@@ -339,7 +344,7 @@ int EditorUi::Segmented(const char* id, const char* const* labels, int count, in
 float EditorUi::KnobCellHeight(float diameter) const { return diameter + m_fontLabel->FontSize + m_fontSmall->FontSize + PX(6); }
 
 bool EditorUi::KnobCore(const char* id, float& v, float def, float x, float y, float w, float diameter, const char* label,
-                        const std::string& valueText, bool* activated, bool* deactivated, bool lit)
+                        const std::string& valueText, bool* activated, bool* deactivated, bool lit, float wheelStep)
 {
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -375,7 +380,7 @@ bool EditorUi::KnobCore(const char* id, float& v, float def, float x, float y, f
     if (ImGui::IsItemDeactivated()) *deactivated = true;
     if (ImGui::IsItemHovered() && !ImGui::IsItemActive() && io.MouseWheel != 0)
     {
-        v = std::clamp(v + io.MouseWheel * (io.KeyShift ? 0.005f : 0.025f), 0.0f, 1.0f);
+        v = std::clamp(v + io.MouseWheel * (io.KeyShift ? 0.005f : wheelStep), 0.0f, 1.0f);
         changed = true;
         *activated = *deactivated = true; // one gesture
     }
@@ -437,11 +442,11 @@ void EditorUi::ParamKnob(clap_id param, const char* label, float x, float y, flo
 }
 
 void EditorUi::PadKnob(const char* id, const char* label, float x, float y, float w, float diameter, float value, float def, float (*toNorm)(float),
-                       float (*fromNorm)(float), void (*set)(Pad&, float), const std::string& valueText)
+                       float (*fromNorm)(float), void (*set)(Pad&, float), const std::string& valueText, float wheelStep)
 {
     float n = toNorm(value);
     bool act = false, deact = false;
-    if (KnobCore(id, n, toNorm(def), x, y, w, diameter, label, valueText, &act, &deact))
+    if (KnobCore(id, n, toNorm(def), x, y, w, diameter, label, valueText, &act, &deact, true, wheelStep))
     {
         const float nv = fromNorm(n);
         m_plugin.EditPad(m_plugin.SelectedPad(), [&](Pad& p) { set(p, nv); });
@@ -1516,8 +1521,9 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
             p.gainDb <= -59.9f ? std::string("-inf") : Fmt("%+.1f dB", p.gainDb));
     PadKnob("##pan", "PAN", ix + kw, cy, kw, kd, p.pan, 0, PanToNorm, NormToPan, [](Pad& q, float v) { q.pan = v; },
             std::fabs(p.pan) < 0.005f ? std::string("C") : Fmt(p.pan < 0 ? "L%.0f" : "R%.0f", std::fabs(p.pan) * 100));
+    // semitones (a turn of the wheel is one); Shift: tenths
     PadKnob("##tune", "TUNE", ix + kw * 2, cy, kw, kd, p.tune, 0, TuneToNorm, NormToTune, [](Pad& q, float v) { q.tune = v; },
-            Fmt("%+.1f st", p.tune));
+            p.tune == std::round(p.tune) ? Fmt("%+.0f st", p.tune) : Fmt("%+.1f st", p.tune), 1.0f / 96.0f);
     PadKnob("##vel", "VELOCITY", ix + kw * 3, cy, kw, kd, p.velocity, 1, Same, Same, [](Pad& q, float v) { q.velocity = v; },
             Fmt("%.0f%%", p.velocity * 100));
     cy += KnobCellHeight(kd) + PX(8);
@@ -3184,6 +3190,8 @@ void EditorUi::DrawHelp()
                       "Above the list: All sounds, No dislikes (hides what you disliked) or only your Favorites.");
     Point("Pads: Alt-drag a pad onto another to move its sound (the two trade), Ctrl-drag (Cmd on a Mac) to copy it; "
                       "over a bank button, that bank opens. Right-click a pad for more.");
+    Point("Knobs: drag up or down, or turn the mouse wheel over one; hold Shift for finer steps; a double-click sets it back. "
+          "Tune moves in semitones, with Shift in tenths of one.");
     Point("Tempo sync: loops follow the host's tempo (Host) or the kit's own. Pitch speeds the loop up like a record; "
                       "Slice and Stretch keep its pitch.");
     Point("FX: one effect per bank and one on the master, then delay, reverb and the compressor / limiter. "

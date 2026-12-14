@@ -85,13 +85,13 @@ private:
     /// A knob on a 0..1 value at (x, y) (top left of its cell, w wide); drag up/down (Shift: fine),
     /// wheel, double-click resets to def. Returns true while it changes v.
     bool KnobCore(const char* id, float& v, float def, float x, float y, float w, float diameter, const char* label,
-                  const std::string& valueText, bool* activated, bool* deactivated, bool lit = true);
+                  const std::string& valueText, bool* activated, bool* deactivated, bool lit = true, float wheelStep = 0.025f);
     float KnobCellHeight(float diameter) const;
     /// A knob for a host parameter (with the host's gestures).
     void ParamKnob(clap_id param, const char* label, float x, float y, float w, float diameter, const std::string& valueText, bool lit = true);
     /// A knob for a field of the selected pad, mapped from 0..1 by toValue / fromValue.
     void PadKnob(const char* id, const char* label, float x, float y, float w, float diameter, float value, float def, float (*toNorm)(float),
-                 float (*fromNorm)(float), void (*set)(Pad&, float), const std::string& valueText);
+                 float (*fromNorm)(float), void (*set)(Pad&, float), const std::string& valueText, float wheelStep = 0.025f);
     /// Buttons side by side; returns the index clicked, or -1.
     int Segmented(const char* id, const char* const* labels, int count, int current, float x, float y, float w, float h);
     bool Button(const char* id, const char* label, float x, float y, float w, float h, bool active = false, bool enabled = true);
