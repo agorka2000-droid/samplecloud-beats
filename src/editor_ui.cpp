@@ -1025,6 +1025,11 @@ void EditorUi::DrawDeck(float x, float y, float w, float h)
         char id[8];
         std::snprintf(id, sizeof id, "bank%d", b);
         if (Button(id, kBankNames[b], cx, by, PX(32), bh, m_plugin.Bank() == b)) m_plugin.SetBank(b);
+        // dragging a sound over a bank opens it, so the sound can go to a pad there
+        if (const ImGuiPayload* drag = ImGui::GetDragDropPayload();
+            drag && (drag->IsDataType("SCB_PAD") || drag->IsDataType("SCB_ASSET") || drag->IsDataType("SCB_GEN")) && m_plugin.Bank() != b &&
+            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))
+            m_plugin.SetBank(b);
         // a dot when a bank has sounds
         bool any = false;
         for (int i = 0; i < kPadsPerBank; ++i) any |= m_plugin.Kit().At(b, i).HasSound();
@@ -1076,6 +1081,7 @@ void EditorUi::DrawDeck(float x, float y, float w, float h)
 
 void EditorUi::DrawPads(float x, float y, float w, float h)
 {
+    if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_padDragFrom = -1;
     const float gap = PX(10);
     const float size = std::floor(std::min((w - gap * 3) / 4, (h - gap * 3) / 4));
     const float gx = x + std::floor((w - (size * 4 + gap * 3)) * 0.5f);
@@ -1123,31 +1129,46 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
     ImGui::PushID(pad);
     ImGui::InvisibleButton("##pad", ImVec2(size, size));
     const bool hovered = ImGui::IsItemHovered();
+    const ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsItemActivated())
     {
         m_plugin.Select(index);
-        m_mouseHeldPad = pad;
-        // velocity from where it is hit: louder towards the top, as on a velocity-sensitive pad
-        const float rel = std::clamp((ImGui::GetIO().MousePos.y - y) / size, 0.0f, 1.0f);
-        m_plugin.PadDown(pad, std::clamp(int(std::lround(127.0f - rel * 50.0f)), 1, 127));
+        if (io.KeyAlt || io.KeyCtrl || io.KeySuper)
+        {
+            // as on the site: Alt moves the sound to another pad, Ctrl (Cmd) copies it; it does not play
+            m_padDragFrom = pad;
+            if (!p.HasSound())
+            {
+                m_message = "This pad is empty: there is no sound to move or copy.";
+                m_messageTime = ImGui::GetTime();
+            }
+        }
+        else
+        {
+            m_mouseHeldPad = pad;
+            // velocity from where it is hit: louder towards the top, as on a velocity-sensitive pad
+            const float rel = std::clamp((io.MousePos.y - y) / size, 0.0f, 1.0f);
+            m_plugin.PadDown(pad, std::clamp(int(std::lround(127.0f - rel * 50.0f)), 1, 127));
+        }
     }
     if (ImGui::IsItemDeactivated() && m_mouseHeldPad == pad)
     {
         m_plugin.PadUp(pad);
         m_mouseHeldPad = -1;
     }
-    if (p.HasSound() && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoDisableHover))
+    if (m_padDragFrom == pad && p.HasSound() && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoDisableHover))
     {
         ImGui::SetDragDropPayload("SCB_PAD", &pad, sizeof(int));
-        ImGui::Text("%s  %s", PadName(pad).c_str(), SoundTitle(p).c_str());
-        ImGui::TextDisabled("Drop on a pad to move it (Ctrl: copy)");
+        const bool copy = io.KeyCtrl || io.KeySuper;
+        ImGui::Text("%s %s  %s", copy ? "Copy" : "Move", PadName(pad).c_str(), SoundTitle(p).c_str());
+        ImGui::TextDisabled(copy ? "Drop on a pad to copy it there (Alt: move)" : "Drop on a pad: the two trade sounds (Ctrl: copy)");
         ImGui::EndDragDropSource();
     }
     if (ImGui::BeginDragDropTarget())
     {
         if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SCB_PAD"))
         {
-            m_plugin.MovePad(*static_cast<const int*>(pl->Data), pad, ImGui::GetIO().KeyCtrl);
+            m_plugin.MovePad(*static_cast<const int*>(pl->Data), pad, io.KeyCtrl || io.KeySuper);
             m_plugin.Select(index);
         }
         if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SCB_GEN"))
@@ -1388,6 +1409,7 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
 
 void EditorUi::DrawLcd(float x, float y, float w, float h)
 {
+    m_lcdRect[0] = x, m_lcdRect[1] = y, m_lcdRect[2] = w, m_lcdRect[3] = h; // the waveform's close-up covers it while a marker moves
     ImDrawList* dl = ImGui::GetWindowDrawList();
     GradRect(dl, ImVec2(x, y), ImVec2(x + w, y + h), kLcdTop, kLcdBottom, PX(6));
     dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), Col(0x000000, 0.9f), PX(6));
@@ -1476,30 +1498,118 @@ void EditorUi::DrawWaveform(float x, float y, float w, float h)
         const bool in = px >= xs && px <= xe;
         dl->AddLine(ImVec2(px + 0.5f, mid - hi * amp), ImVec2(px + 0.5f, mid - lo * amp + 1), Col(wave, in ? 0.85f : 0.25f));
     }
-    // markers: drag to cut the sound
+    // markers: what a press grabs, as on the site: a marker near it (or outside the kept part, on its
+    // side), else the whole kept part. Only how far the mouse goes after the press counts; markers
+    // move at a quarter of the mouse (Shift: a sixteenth) so the close-up can be hit exactly, the
+    // whole part follows the mouse (Shift: a sixteenth).
     ImGuiIO& io = ImGui::GetIO();
     ImGui::SetCursorScreenPos(a);
     ImGui::InvisibleButton("##wave", ImVec2(ww, b.y - a.y));
     const float mx = io.MousePos.x;
-    if (ImGui::IsItemActivated()) m_dragMarker = std::fabs(mx - xs) <= std::fabs(mx - xe) ? 0 : 1;
+    auto grabAt = [&](float px) {
+        if (px <= xs) return 0;
+        if (px >= xe) return 1;
+        const float ds = std::fabs(px - xs), de = std::fabs(px - xe);
+        if (std::min(ds, de) <= PX(8)) return ds < de ? 0 : 1;
+        return 2;
+    };
+    const AudioPtr audio = m_plugin.Sound(p.assetId);
+    const double seconds = audio ? audio->Seconds() : 0;
+    const float gap = seconds > 0 ? float(std::min(0.5, 0.005 / seconds)) : 0.002f; // 5 ms apart
+    if (ImGui::IsItemActivated())
+    {
+        m_plugin.StopAudition();
+        m_dragMarker = grabAt(mx);
+        m_dragF = m_dragMarker == 1 ? p.end : p.start;
+        m_dragX = mx;
+    }
     if (ImGui::IsItemActive() && m_dragMarker >= 0)
     {
-        const float f = std::clamp((mx - a.x) / ww, 0.0f, 1.0f);
-        const int which = m_dragMarker;
-        m_plugin.EditPad(pad, [which, f](Pad& q) {
-            if (which == 0)
-                q.start = std::min(f, q.end - 0.002f);
-            else
-                q.end = std::max(f, q.start + 0.002f);
-        });
+        const float speed = io.KeyShift ? 1.0f / 16.0f : m_dragMarker == 2 ? 1.0f : 0.25f;
+        m_dragF += (mx - m_dragX) / ww * speed;
+        m_dragX = mx;
+        if (m_dragMarker == 2)
+        {
+            const float len = p.end - p.start;
+            const float s0 = std::clamp(m_dragF, 0.0f, 1.0f - len);
+            m_plugin.EditPad(pad, [s0, len](Pad& q) {
+                q.start = s0;
+                q.end = std::min(1.0f, s0 + len);
+            });
+            m_dragF = s0;
+        }
+        else
+        {
+            m_dragF = std::clamp(m_dragF, 0.0f, 1.0f);
+            const int which = m_dragMarker;
+            const float f = m_dragF;
+            m_plugin.EditPad(pad, [which, f, gap](Pad& q) {
+                if (which == 0)
+                    q.start = std::min(f, q.end - gap);
+                else
+                    q.end = std::max(f, q.start + gap);
+            });
+            // the marker stops at the other one: follow where it really is
+            const Pad& now = m_plugin.Kit().pads[size_t(pad)];
+            m_dragF = which == 0 ? now.start : now.end;
+        }
     }
     if (ImGui::IsItemDeactivated() && m_dragMarker >= 0)
     {
         m_dragMarker = -1;
-        m_plugin.PreviewPad(pad);
+        m_plugin.PreviewPad(pad); // hear the new cut
     }
-    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    ImGui::SetItemTooltip("Drag the start and end markers to cut the sound.");
+    const int hoverGrab = ImGui::IsItemActive() ? m_dragMarker : ImGui::IsItemHovered() ? grabAt(mx) : -1;
+    if (hoverGrab >= 0) ImGui::SetMouseCursor(hoverGrab == 2 ? ImGuiMouseCursor_ResizeAll : ImGuiMouseCursor_ResizeEW);
+    if (m_dragMarker < 0)
+        ImGui::SetItemTooltip("Drag a marker to cut the sound, or the middle to move the whole part. Shift: finer.");
+    // the kept part, lit while it is grabbed
+    if (hoverGrab == 2) dl->AddRectFilled(ImVec2(xs, a.y), ImVec2(xe, b.y), Col(0xffffff, ImGui::IsItemActive() ? 0.06f : 0.03f));
+
+    // the close-up of the marker that moves, over the display above
+    // (development aid: SCBEATS_EDITOR_VIEW=zoom shows it for a screenshot)
+    static const bool zoomShot = [] {
+        const char* v = std::getenv("SCBEATS_EDITOR_VIEW");
+        return v && std::strcmp(v, "zoom") == 0;
+    }();
+    if (((ImGui::IsItemActive() && m_dragMarker >= 0) || zoomShot) && audio && audio->Frames() > 1 && m_lcdRect[2] > 0)
+    {
+        const Pad& now = m_plugin.Kit().pads[size_t(pad)];
+        const int which = m_dragMarker == 1 ? 1 : 0;
+        const float f = which == 0 ? now.start : now.end;
+        const float win = float(std::min(1.0, std::max(1.0 / 16.0, 0.01 / seconds)));
+        const float z0 = std::clamp(f - win * 0.5f, 0.0f, 1.0f - win);
+        const ImVec2 za(m_lcdRect[0], m_lcdRect[1]), zb(m_lcdRect[0] + m_lcdRect[2], m_lcdRect[1] + m_lcdRect[3]);
+        GradRect(dl, za, zb, kLcdTop, kLcdBottom, PX(6));
+        dl->AddRect(za, zb, Col(0x000000, 0.9f), PX(6));
+        const float zx = za.x + PX(6), zw = zb.x - za.x - PX(12);
+        const float zTop = za.y + PX(22), zMid = (zTop + zb.y - PX(6)) * 0.5f, zAmp = (zb.y - PX(6) - zTop) * 0.5f;
+        dl->AddLine(ImVec2(zx, zMid), ImVec2(zx + zw, zMid), Col(0xffffff, 0.06f));
+        const size_t n = audio->Frames();
+        const int zcols = std::max(1, int(zw));
+        for (int c = 0; c < zcols; ++c)
+        {
+            const double t0 = double(z0) + double(win) * c / zcols, t1 = double(z0) + double(win) * (c + 1) / zcols;
+            const size_t from = std::min(n - 1, size_t(t0 * double(n)));
+            const size_t to = std::min(n, std::max(from + 1, size_t(t1 * double(n))));
+            float lo = 0, hi = 0;
+            for (const auto& ch : audio->channels)
+                for (size_t k = from; k < to; ++k)
+                {
+                    lo = std::min(lo, ch[k]);
+                    hi = std::max(hi, ch[k]);
+                }
+            const float tf = float(t0);
+            const bool in = tf >= now.start && tf <= now.end;
+            const float px = zx + float(c);
+            dl->AddLine(ImVec2(px + 0.5f, zMid - hi * zAmp), ImVec2(px + 0.5f, zMid - lo * zAmp + 1), Col(wave, in ? 0.85f : 0.25f));
+        }
+        const float mxz = zx + zw * (f - z0) / win;
+        dl->AddLine(ImVec2(mxz, zTop), ImVec2(mxz, zb.y - PX(6)), Col(kTextColor, 0.95f), PX(1.5f));
+        const std::string label = std::string(which == 0 ? "Start " : "End ") + Fmt("%.3f s", double(f) * seconds) + "  ·  x" +
+                                  std::to_string(int(std::lround(1.0 / win))) + "  ·  Shift: finer";
+        dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(za.x + PX(10), za.y + PX(5)), Col(0x6fa7c8), label.c_str());
+    }
     for (int k = 0; k < 2; ++k)
     {
         const float px = k == 0 ? xs : xe;
@@ -2508,7 +2618,7 @@ void EditorUi::DrawStatus(const CloudSession::View& v, float x, float y, float w
     else if (!v.accountMessage.empty() && v.account != CloudSession::Account::SigningIn)
         text = v.accountMessage;
     else
-        text = "Play the pads with the mouse, the keys Z-V, A-F, Q-R, 1-4, or MIDI notes. Drag sounds and files onto pads.";
+        text = "Play the pads with the mouse, the keys Z-V, A-F, Q-R, 1-4, or MIDI notes. Drag sounds and files onto pads; Alt-drag a pad to move it, Ctrl-drag to copy.";
     TextClipped(m_fontSmall, x + PX(4), y + PX(5), w * 0.8f, color, text);
     const std::string right = std::string(SCBEATS_NAME " " SCBEATS_VERSION);
     dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + w - TextWidth(m_fontLabel, right.c_str()) - PX(4), y + PX(7)), Col(kDimColor),
@@ -2536,7 +2646,8 @@ void EditorUi::DrawHelp()
                       "Bank A starts at note 36 (C2 here, C1 in some DAWs), the General MIDI kick; a note plays every pad set to it, in any bank.");
     ImGui::BulletText("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "
                       "or drag it onto a pad. Drop audio files from your computer on a pad: several fill the pads after it.");
-    ImGui::BulletText("Pads: drag a pad onto another to swap them, with Ctrl to copy. Right-click for more.");
+    ImGui::BulletText("Pads: Alt-drag a pad onto another to move its sound (the two trade), Ctrl-drag (Cmd on a Mac) to copy it;\n"
+                      "over a bank button, that bank opens. Right-click a pad for more.");
     ImGui::BulletText("Tempo sync: loops follow the host's tempo (Host) or the kit's own. Pitch speeds the loop up like a record; "
                       "Slice and Stretch keep its pitch.");
     ImGui::BulletText("FX: one effect per bank and one on the master, then delay, reverb and the compressor / limiter. "

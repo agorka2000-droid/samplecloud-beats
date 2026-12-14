@@ -131,13 +131,16 @@ private:
     std::array<float, 4 * kPadsPerBank> m_padRects{}; ///< this bank's pads: x, y, size per pad (last frame)
     float m_padRectsValid = false;
     int m_mouseHeldPad = -1;
+    int m_padDragFrom = -1; ///< pressed with Alt or Ctrl: a drag to move or copy its sound
     std::array<bool, kPadsPerBank> m_keyDown{};
     bool m_learn = false;
     uint32_t m_learnSeen = 0;
 
     // waveform
     std::map<std::string, std::vector<float>> m_peaks; ///< min/max pairs
-    int m_dragMarker = -1; ///< 0 start, 1 end
+    int m_dragMarker = -1; ///< 0 start, 1 end, 2 the whole kept part
+    float m_dragF = 0, m_dragX = 0; ///< where the grabbed marker is (0..1), the mouse's last x
+    float m_lcdRect[4] = {0, 0, 0, 0}; ///< the display above the waveform: x, y, w, h
 
     // browser
     char m_query[128] = {};

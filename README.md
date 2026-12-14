@@ -39,9 +39,12 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   plugin, C1 in some DAWs), the General MIDI kick; every pad's note can be set or learned from a MIDI keyboard.
   Each pad takes the colour of what it plays, as on the site: kick red, snare yellow, clap pink,
   hats blue, cymbals green, other percussion orange, bass violet, chords teal, melody lime.
+  Alt-drag a pad onto another to move its sound (the two trade), Ctrl-drag (Cmd on a Mac) to copy
+  it; a plain click only plays.
 - **Per pad, like the site:** level, pan, tune, velocity sensitivity, attack / decay / sustain /
-  release, start and end markers on the waveform, one shot, mono, gate and loop modes, eight choke
-  groups.
+  release, start and end markers on the waveform (they move finer than the mouse, with a close-up
+  of the marker while it moves; drag the middle to move the whole part), one shot, mono, gate and
+  loop modes, eight choke groups.
 - **Loops follow the tempo** of the host, or the kit's own tempo (drag it, scroll it, type it, or
   tap it). Three ways, as on the site: *Pitch* speeds the loop up like a record; *Slice* cuts it
   at its attacks and lays the slices on the new grid; *Stretch* time-stretches it (WSOLA). Slice and

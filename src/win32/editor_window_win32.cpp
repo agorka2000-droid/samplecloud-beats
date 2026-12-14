@@ -263,6 +263,14 @@ private:
             }
             ImGui_ImplDX11_NewFrame();
             ImGui_ImplWin32_NewFrame();
+            {
+                // the modifiers as they are now: in a plugin the host often has the keyboard, and
+                // Alt / Ctrl-drags on the pads need them
+                ImGuiIO& io = ImGui::GetIO();
+                io.AddKeyEvent(ImGuiMod_Ctrl, (GetKeyState(VK_CONTROL) & 0x8000) != 0);
+                io.AddKeyEvent(ImGuiMod_Shift, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+                io.AddKeyEvent(ImGuiMod_Alt, (GetKeyState(VK_MENU) & 0x8000) != 0);
+            }
             ImGui::NewFrame();
             m_ui->Frame();
             ImGui::Render();
