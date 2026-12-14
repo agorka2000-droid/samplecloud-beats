@@ -875,14 +875,48 @@ void CloudSession::DeclineTerms()
 void CloudSession::RequestPreview(const std::string& assetId, const std::string& url)
 {
     if (!SafeId(assetId) || url.empty()) return;
-    Update([&](View& v) { v.previewId = assetId; });
-    m_previewJobs.Post([this, assetId, url] {
+    bool generation = false;
+    Update([&](View& v) {
+        v.previewId = assetId;
+        v.previewLoading = true;
+        for (const auto& g : v.generations) generation = generation || g.id == assetId;
+    });
+    m_previewJobs.Post([this, assetId, url, generation] {
         const fs::path file = DataFolder() / "cache" / "previews" / (assetId + ".mp3");
         std::error_code ec;
         std::string err;
-        if (!fs::is_regular_file(file, ec) && !DownloadTo(url, file, err)) return;
+        // one that does not come is said, and its row shows play again
+        auto fail = [&](const std::string& why) {
+            Update([&](View& v) {
+                if (v.previewId == assetId) v.previewId.clear(), v.previewLoading = false;
+                v.previewError = "Could not play it: " + why;
+                ++v.previewErrors;
+            });
+        };
+        if (!fs::is_regular_file(file, ec) && !DownloadTo(url, file, err))
+        {
+            // a generation's link is signed for an hour: a fresh one, and once more (a moment later,
+            // for one that has only just been made)
+            if (!generation) return fail(err.empty() ? "the download failed" : err);
+            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            auto g = m_client->GetGeneration(assetId);
+            if (!g || g->audioUrl.empty()) return fail(err.empty() ? "the download failed" : err);
+            Update([&](View& v) {
+                for (auto& x : v.generations)
+                    if (x.id == assetId) x.audioUrl = g->audioUrl;
+            });
+            err.clear();
+            if (!DownloadTo(g->audioUrl, file, err)) return fail(err.empty() ? "the download failed" : err);
+        }
         AudioPtr a = DecodeAudioFile(sc::PathToUtf8(file), err);
-        if (!a) return;
+        if (!a)
+        {
+            fs::remove(file, ec); // not kept: the next try downloads it again
+            return fail(err.empty() ? "the file could not be read" : err);
+        }
+        Update([&](View& v) {
+            if (v.previewId == assetId) v.previewLoading = false;
+        });
         Result r{Result::Type::Preview};
         r.assetId = assetId;
         r.audio = std::move(a);
@@ -893,7 +927,7 @@ void CloudSession::RequestPreview(const std::string& assetId, const std::string&
 void CloudSession::EndPreview(const std::string& assetId)
 {
     Update([&](View& v) {
-        if (assetId.empty() || v.previewId == assetId) v.previewId.clear();
+        if (assetId.empty() || v.previewId == assetId) v.previewId.clear(), v.previewLoading = false;
     });
 }
 

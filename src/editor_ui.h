@@ -65,6 +65,7 @@ private:
     void DrawEnvelope(float x, float y, float w, float h);
     /// The pad's filters as a curve with two points: across is the cutoff, up the resonance.
     void DrawFilter(float x, float y, float w, float h);
+    void LoadingArc(ImDrawList* dl, float cx, float cy);
     void DrawBrowser(const CloudSession::View& v, float x, float y, float w, float h);
     void DrawAccount(const CloudSession::View& v, float x, float y, float w);
     /// The browser's Generate tab: make sounds with sample.cloud's models and put them on pads.
@@ -143,6 +144,7 @@ private:
     // waveform
     std::map<std::string, std::vector<float>> m_peaks; ///< min/max pairs
     int m_dragMarker = -1; ///< 0 start, 1 end, 2 the whole kept part
+    int m_previewErrors = -1; ///< the session's count of failed previews, last seen (-1: none yet)
     bool m_showFilter = false; ///< the pad editor's lower graph: the envelope or the filter
     int m_filterDrag = -1;     ///< 0 the high-pass point, 1 the low-pass point
     float m_filterGrab[2] = {}; ///< where the point is from the mouse that took it

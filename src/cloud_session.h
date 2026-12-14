@@ -174,7 +174,10 @@ public:
         std::string kitMessage;
 
         // listening in the browser
-        std::string previewId; ///< the sound whose preview is loading or playing
+        std::string previewId;       ///< the sound whose preview is loading or playing
+        bool previewLoading = false; ///< previewId's preview is still being downloaded
+        std::string previewError;    ///< why the last preview did not play
+        int previewErrors = 0;       ///< counts them, so each is shown once
 
         // generating sounds (needs the "generate" scope and a confirmed email)
         std::vector<samplecloud::GenerationModel> genModels; ///< empty until loaded

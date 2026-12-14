@@ -272,6 +272,43 @@ int KitLoadChecks(CloudSession& s, const std::string& title)
 }
 
 /// --marks: favorites and votes as the browser uses them; the account ends as it began.
+// --preview: a generation's preview plays, also from a link that no longer works (they are signed
+// for an hour; the session gets a fresh one)
+int PreviewChecks(CloudSession& s)
+{
+    s.LoadGenerations();
+    Check(WaitFor(s, [](const CloudSession::View& v) { return v.genListLoaded; }, 60), "preview: your generations load");
+    sc::Generation g;
+    s.Read([&](const CloudSession::View& v) {
+        for (const auto& x : v.generations)
+            if (x.Done() && !x.audioUrl.empty())
+            {
+                g = x;
+                break;
+            }
+    });
+    if (g.id.empty()) return std::printf("no finished generation to listen to\n"), 0;
+    const fs::path cached = sc::LocalLibrary::DefaultRoot().parent_path() / "Beats" / "cache" / "previews" / (g.id + ".mp3");
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        std::error_code ec;
+        fs::remove(cached, ec);
+        while (s.TakeResults().size()) {}
+        // pass 1: the link spoilt, as an old one is
+        const std::string url = pass == 1 ? g.audioUrl.substr(0, g.audioUrl.find('?')) + "?expired=1" : g.audioUrl;
+        const auto t0 = std::chrono::steady_clock::now();
+        s.RequestPreview(g.id, url);
+        auto r = WaitResult(s, CloudSession::Result::Type::Preview, 90);
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::string err;
+        s.Read([&](const CloudSession::View& v) { err = v.previewError; });
+        Check(r && r->audio, std::string(pass == 0 ? "preview plays" : "preview plays from a link that no longer works") + " (" + std::to_string(int(secs * 10) / 10.0).substr(0, 4) + " s)" +
+                                 (r ? "" : " - " + err));
+        s.EndPreview();
+    }
+    return g_failed ? 1 : 0;
+}
+
 int MarkChecks(CloudSession& s)
 {
     Check(WaitFor(s, [](const CloudSession::View& v) { return v.marksLoaded || !v.markError.empty(); }, 60), "marks: favorites and votes load");
@@ -358,6 +395,7 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--generate") == 0) return GenerateChecks(s);
         else if (std::strcmp(argv[i], "--marks") == 0) return MarkChecks(s);
+        else if (std::strcmp(argv[i], "--preview") == 0) return PreviewChecks(s);
         else if (std::strcmp(argv[i], "--kit") == 0 && i + 1 < argc) return KitLoadChecks(s, argv[i + 1]);
 
     // an anonymous client: what visitors see

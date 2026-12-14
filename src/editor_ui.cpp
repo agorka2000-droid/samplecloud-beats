@@ -739,6 +739,16 @@ void EditorUi::Frame()
     CloudSession::View v;
     m_plugin.Cloud().Read([&](const CloudSession::View& view) { v = view; });
     m_v = &v;
+    // a preview that did not play: why, in the status line
+    if (v.previewErrors != m_previewErrors)
+    {
+        if (m_previewErrors >= 0 && !v.previewError.empty())
+        {
+            m_message = v.previewError;
+            m_messageTime = ImGui::GetTime();
+        }
+        m_previewErrors = v.previewErrors;
+    }
     // the user's kits, to know their names when a new one is saved
     if (v.account == CloudSession::Account::SignedIn && !v.kitsLoaded && !v.kitsLoading && ImGui::GetTime() - m_kitsRequested > 30)
     {
@@ -1863,6 +1873,14 @@ void EditorUi::DrawEnvelope(float x, float y, float w, float h)
     }
 }
 
+void EditorUi::LoadingArc(ImDrawList* dl, float cx, float cy)
+{
+    // a turning arc on the play button's ring: the preview is on its way
+    const float t = float(ImGui::GetTime()) * 5.0f;
+    dl->PathArcTo(ImVec2(cx, cy), PX(10), t, t + 2.2f, 16);
+    dl->PathStroke(Col(kAccent), 0, PX(2.2f));
+}
+
 void EditorUi::DrawFilter(float x, float y, float w, float h)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -2225,7 +2243,8 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
             cdl->AddRectFilled(rp, ImVec2(rp.x + rw, rp.y + rowH), Col(selected ? 0x1f3344 : 0x1d2023), PX(4));
         // play / stop sign
         const ImVec2 c(rp.x + PX(16), rp.y + rowH * 0.5f);
-        cdl->AddCircle(c, PX(10), Col(previewing ? kAccent : 0x4a5057), 24, PX(1.5f));
+        cdl->AddCircle(c, PX(10), Col(previewing && !v.previewLoading ? kAccent : 0x4a5057), 24, PX(1.5f));
+        if (previewing && v.previewLoading) LoadingArc(cdl, c.x, c.y);
         if (previewing)
             cdl->AddRectFilled(ImVec2(c.x - PX(3.5f), c.y - PX(3.5f)), ImVec2(c.x + PX(3.5f), c.y + PX(3.5f)), Col(kAccent));
         else
@@ -2739,7 +2758,8 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         }
         else
         {
-            cdl->AddCircle(c, PX(10), Col(previewing ? kAccent : done ? 0x4a5057 : 0x5a3a3a), 24, PX(1.5f));
+            cdl->AddCircle(c, PX(10), Col(previewing && !v.previewLoading ? kAccent : done ? 0x4a5057 : 0x5a3a3a), 24, PX(1.5f));
+            if (previewing && v.previewLoading) LoadingArc(cdl, c.x, c.y);
             if (previewing)
                 cdl->AddRectFilled(ImVec2(c.x - PX(3.5f), c.y - PX(3.5f)), ImVec2(c.x + PX(3.5f), c.y + PX(3.5f)), Col(kAccent));
             else if (done)
