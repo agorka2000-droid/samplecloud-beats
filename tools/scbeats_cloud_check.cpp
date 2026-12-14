@@ -12,7 +12,6 @@
 #include "audio_file.h"
 #include "cloud_session.h"
 #include "kit.h"
-#include "plugin_info.h"
 
 #include <samplecloud/samplecloud.h>
 
@@ -102,8 +101,8 @@ bool WriteTone(const fs::path& file)
     }
     return f.good();
 }
-/// --generate: a sound made with sample.cloud's models goes into a new private pack and onto a pad;
-/// the pack and the generation are deleted at the end (one generation of the daily limit is used).
+/// --generate: a sound made with sample.cloud's models goes onto a pad; the generation is deleted at
+/// the end (one generation of the daily limit is used).
 int GenerateChecks(CloudSession& s)
 {
     bool needsScope = true;
@@ -126,27 +125,12 @@ int GenerateChecks(CloudSession& s)
     }, 30);
     Check(hasModel, "models: HQ One-shot (sa3-sfx) is there");
 
-    // a private pack for it
-    s.LoadMyPacks();
-    WaitFor(s, [](const CloudSession::View& v) { return v.myPacksLoaded; }, 30);
-    const std::string title = "Beats check " + std::to_string(std::time(nullptr));
-    s.CreateMyPack(title, "private");
-    std::string packId, msg;
-    WaitFor(s, [&](const CloudSession::View& v) {
-        for (const auto& p : v.myPacks)
-            if (p.title == title) packId = p.id;
-        msg = v.packsMessage;
-        return !packId.empty() || msg.rfind("Could not", 0) == 0;
-    }, 30);
-    Check(!packId.empty(), "pack: made a private pack (" + msg + ")");
-    if (packId.empty()) return 1;
-
-    // generate, straight into the pack
+    // generate
     sc::GenerationRequest rq;
     rq.model = "sa3-sfx";
     rq.prompt = "Deep electric bass guitar, one sustained note C2, clean, dry, no reverb";
     rq.seconds = 2;
-    s.Generate(rq, packId);
+    s.Generate(rq);
     std::string genId, status, error;
     WaitFor(s, [&](const CloudSession::View& v) {
         error = v.genError;
@@ -164,14 +148,7 @@ int GenerateChecks(CloudSession& s)
     }, 600);
     std::printf("      %s after %.0f s\n", done.status.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     Check(done.Done(), "generate: done" + (done.error.empty() ? std::string() : " (" + done.error + ")"));
-    Check(!done.privateAssetId.empty(), "generate: a private copy for kits and packs: " + done.privateAssetId);
-    bool inPack = false;
-    WaitFor(s, [&](const CloudSession::View& v) {
-        msg = v.packsMessage;
-        inPack = v.genPacks.count(genId) > 0;
-        return inPack || msg.rfind("Could not", 0) == 0;
-    }, 30);
-    Check(inPack, "pack: the sound went into it when done (" + msg + ")");
+    Check(!done.privateAssetId.empty(), "generate: a private copy for kits: " + done.privateAssetId);
 
     // onto a pad
     s.UseGeneration(genId, 5);
@@ -185,19 +162,7 @@ int GenerateChecks(CloudSession& s)
         Check(sound && sound->audio && sound->audio->Seconds() > 0.5, "pad: it decodes from the fetched file");
     }
 
-    // the pack, as sample.cloud lists it; then away with both
-    sc::ClientConfig cfg;
-    if (const char* api = std::getenv("SAMPLECLOUD_API"); api && *api) cfg.apiBase = api;
-    cfg.clientId = SCBEATS_OAUTH_CLIENT_ID;
-    cfg.userAgent = "SampleCloudBeats-check";
-    cfg.tokenStore = sc::MakeDefaultTokenStore(SCBEATS_TOKEN_STORE_NAME);
-    sc::Client client(cfg);
-    auto packs = client.ListMyPacks(done.privateAssetId);
-    bool listed = false;
-    if (packs)
-        for (const auto& p : *packs) listed = listed || (p.id == packId && p.containsAsset && p.itemCount == 1);
-    Check(listed, "pack: /v1/me/packs has it with the sound");
-    Check(bool(client.DeleteMyPack(packId)), "cleanup: pack deleted");
+    // away with it
     s.DeleteGeneration(genId);
     WaitFor(s, [&](const CloudSession::View& v) {
         for (const auto& g : v.generations)

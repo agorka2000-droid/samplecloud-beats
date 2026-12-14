@@ -65,13 +65,10 @@ private:
     void DrawEnvelope(float x, float y, float w, float h);
     void DrawBrowser(const CloudSession::View& v, float x, float y, float w, float h);
     void DrawAccount(const CloudSession::View& v, float x, float y, float w);
-    /// The browser's Generate tab: make sounds with sample.cloud's models, put them on pads and in packs.
+    /// The browser's Generate tab: make sounds with sample.cloud's models and put them on pads.
     void DrawGenerate(const CloudSession::View& v, float x, float y, float w, float h);
     void ApplyGenRecipe(int recipe);
     int GenBpm() const; ///< the tempo sounds are made at: the plugin's, 40..220
-    /// The pack menu of a generation (or, with an empty id, the pack new sounds go into).
-    void PackMenuItems(const CloudSession::View& v, const std::string& generationId);
-    void DrawNewPackPopup();
     void DrawFxView(float x, float y, float w, float h);
     void DrawSlotCard(int slot, float x, float y, float w, float h);
     void DrawSlotViz(int slot, FxType type, float x, float y, float w, float h);
@@ -159,14 +156,7 @@ private:
     int m_genKey = -1; ///< 0..23: C major .. B minor; -1 = the model chooses
     int m_genNote = 36;
     int m_genCount = 1;
-    std::string m_genPack; ///< the user's pack new sounds go into; empty = none
     std::string m_selectedGen;
-    // a new pack
-    bool m_newPackOpen = false;
-    char m_newPackTitle[100] = {};
-    int m_newPackVisibility = 0;
-    std::string m_newPackForGen; ///< the generation that goes into it; empty = becomes m_genPack
-    std::string m_awaitPackTitle; ///< a pack being made for new sounds: m_genPack once it is listed
 
     // top bar
     char m_title[128] = {};

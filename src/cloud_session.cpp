@@ -364,7 +364,6 @@ void CloudSession::SignIn()
             }
             v.kitsLoaded = false; // the user's kits come with the session
             v.genListLoaded = false;
-            v.myPacksLoaded = false;
             v.genError.clear();
         });
         if (!r) return;
@@ -710,13 +709,13 @@ void CloudSession::LoadGenerations()
     });
 }
 
-void CloudSession::Generate(const sc::GenerationRequest& request, const std::string& packId)
+void CloudSession::Generate(const sc::GenerationRequest& request)
 {
     Update([](View& v) {
         v.genStarting = true;
         v.genError.clear();
     });
-    m_genJobs.Post([this, request, packId] {
+    m_genJobs.Post([this, request] {
         auto r = m_client->CreateGeneration(request);
         if (!r) HandleSignedOutError(r.error());
         Update([&](View& v) {
@@ -730,21 +729,7 @@ void CloudSession::Generate(const sc::GenerationRequest& request, const std::str
             v.genUsage.usedToday++;
             v.genUsage.pending++;
         });
-        if (!r) return;
-        if (!packId.empty())
-        {
-            if (r->Done()) // a quick model may be done already
-            {
-                const std::string msg = AddToPackNow(packId, r->id);
-                Update([&](View& v) { v.packsMessage = msg; });
-            }
-            else
-            {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                m_genAutoPack[r->id] = packId;
-            }
-        }
-        StartGenerationPolling();
+        if (r) StartGenerationPolling();
     });
 }
 
@@ -869,107 +854,10 @@ void CloudSession::PollGenerations()
                 for (auto& g : v.generations)
                     if (g.id == id) g = *r;
             });
-            if (r->Pending()) continue;
-            // done: into the pack it was meant for
-            std::string packId;
-            {
-                std::lock_guard<std::mutex> lock(m_mutex);
-                if (const auto it = m_genAutoPack.find(id); it != m_genAutoPack.end())
-                {
-                    packId = it->second;
-                    m_genAutoPack.erase(it);
-                }
-            }
-            if (!packId.empty() && r->Done())
-            {
-                const std::string msg = AddToPackNow(packId, id);
-                Update([&](View& v) { v.packsMessage = msg; });
-            }
         }
         if (finished) // the usage counts changed
             if (auto list = m_client->ListGenerations(1)) Update([&](View& v) { v.genUsage = list->usage; });
     }
-}
-
-// --- the user's packs ------------------------------------------------------------------------------
-
-std::string CloudSession::MyPacksUrl() { return "https://sample.cloud/library?tab=packs"; }
-
-std::string CloudSession::AddToPackNow(const std::string& packId, const std::string& generationId)
-{
-    std::string title = "the pack";
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        for (const auto& p : m_view.myPacks)
-            if (p.id == packId) title = "\"" + p.title + "\"";
-    }
-    auto r = m_client->AddGenerationToMyPack(packId, generationId);
-    if (!r)
-    {
-        HandleSignedOutError(r.error());
-        return "Could not add it to " + title + ": " + Friendly(r.error());
-    }
-    Update([&](View& v) {
-        auto& in = v.genPacks[generationId];
-        if (std::find(in.begin(), in.end(), title) == in.end()) in.push_back(title);
-        for (auto& p : v.myPacks)
-            if (p.id == packId) p.itemCount += int(r->added.size());
-    });
-    if (!r->added.empty()) return "Added to " + title + ".";
-    if (!r->present.empty()) return "It is in " + title + " already.";
-    return "sample.cloud did not add it to " + title + " (not ready yet?).";
-}
-
-void CloudSession::LoadMyPacks()
-{
-    Update([](View& v) { v.myPacksLoading = true; });
-    m_packListJobs.Post([this] {
-        auto r = m_client->ListMyPacks();
-        if (!r) HandleSignedOutError(r.error());
-        Update([&](View& v) {
-            v.myPacksLoading = false;
-            v.myPacksLoaded = true;
-            if (r)
-                v.myPacks = std::move(*r);
-            else
-                v.packsMessage = "Your packs: " + Friendly(r.error());
-        });
-    });
-}
-
-void CloudSession::CreateMyPack(const std::string& title, const std::string& visibility, const std::string& generationId)
-{
-    Update([](View& v) { v.packsMessage = "Making the pack..."; });
-    m_genJobs.Post([this, title, visibility, generationId] {
-        auto r = m_client->CreateMyPack(title, {}, visibility);
-        if (!r)
-        {
-            HandleSignedOutError(r.error());
-            Update([&](View& v) {
-                v.packsMessage = r.error().status == 403 && visibility != "private"
-                                     ? "Sharing a pack needs a confirmed email on sample.cloud; make it private or confirm it."
-                                     : "Could not make the pack: " + Friendly(r.error());
-            });
-            return;
-        }
-        Update([&](View& v) {
-            v.myPacks.insert(v.myPacks.begin(), *r);
-            v.packsMessage = "Made the pack \"" + r->title + "\".";
-        });
-        if (!generationId.empty())
-        {
-            const std::string msg = AddToPackNow(r->id, generationId);
-            Update([&](View& v) { v.packsMessage = msg; });
-        }
-    });
-}
-
-void CloudSession::AddGenerationToPack(const std::string& packId, const std::string& generationId)
-{
-    m_genJobs.Post([this, packId, generationId] {
-        const std::string msg = AddToPackNow(packId, generationId);
-        Update([&](View& v) { v.packsMessage = msg; });
-    });
 }
 
 // --- kits ----------------------------------------------------------------------------------------

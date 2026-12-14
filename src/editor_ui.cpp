@@ -1827,72 +1827,6 @@ void EditorUi::ApplyGenRecipe(int recipe)
     if (r.lyrics) std::snprintf(m_genLyrics, sizeof m_genLyrics, "%s", r.lyrics);
 }
 
-void EditorUi::PackMenuItems(const CloudSession::View& v, const std::string& generationId)
-{
-    CloudSession& cloud = m_plugin.Cloud();
-    if (v.myPacksLoading && v.myPacks.empty()) ImGui::TextDisabled("Loading your packs...");
-    for (const auto& p : v.myPacks)
-    {
-        if (p.visibility.empty()) continue; // taken down: it cannot change
-        ImGui::PushID(p.id.c_str());
-        const std::string label = p.title + "  (" + std::to_string(p.itemCount) + ", " + p.visibility + ")";
-        if (generationId.empty())
-        {
-            if (ImGui::Selectable(label.c_str(), m_genPack == p.id)) m_genPack = p.id;
-        }
-        else if (ImGui::Selectable(label.c_str()))
-            cloud.AddGenerationToPack(p.id, generationId);
-        ImGui::PopID();
-    }
-    if (!v.myPacks.empty()) ImGui::Separator();
-    if (ImGui::Selectable("New pack..."))
-    {
-        m_newPackOpen = true;
-        m_newPackForGen = generationId;
-        m_newPackTitle[0] = 0;
-    }
-}
-
-void EditorUi::DrawNewPackPopup()
-{
-    if (m_newPackOpen)
-    {
-        ImGui::OpenPopup("New pack##scb");
-        m_newPackOpen = false;
-    }
-    ImGui::SetNextWindowSize(ImVec2(PX(340), 0));
-    if (!ImGui::BeginPopupModal("New pack##scb", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextUnformatted("A pack of your own sounds on sample.cloud");
-    ImGui::Spacing();
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    const bool enter = ImGui::InputTextWithHint("##packtitle", "Title, e.g. Bass notes", m_newPackTitle, sizeof m_newPackTitle,
-                                                ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::Spacing();
-    ImGui::RadioButton("Private", &m_newPackVisibility, 0);
-    ImGui::SameLine();
-    ImGui::RadioButton("Unlisted (link)", &m_newPackVisibility, 1);
-    ImGui::SameLine();
-    ImGui::RadioButton("Public", &m_newPackVisibility, 2);
-    ImGui::TextDisabled(m_newPackVisibility == 0   ? "Only you see it."
-                        : m_newPackVisibility == 1 ? "Anyone with the link; needs a confirmed email."
-                                                   : "On your author page too; needs a confirmed email.");
-    ImGui::Spacing();
-    const bool ok = std::strlen(m_newPackTitle) > 0;
-    ImGui::BeginDisabled(!ok);
-    if ((ImGui::Button("Create", ImVec2(PX(100), 0)) || enter) && ok)
-    {
-        static const char* const vis[] = {"private", "unlisted", "public"};
-        m_plugin.Cloud().CreateMyPack(m_newPackTitle, vis[std::clamp(m_newPackVisibility, 0, 2)], m_newPackForGen);
-        if (m_newPackForGen.empty()) m_awaitPackTitle = m_newPackTitle; // new sounds go into it once it is there
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(PX(100), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
-}
-
 void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float w, float h)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1903,15 +1837,6 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
 
     if (v.genModels.empty() && !v.genModelsLoading && v.genModelsError.empty()) cloud.LoadGenerationModels();
     if (signedIn && !v.genNeedsScope && !v.genListLoaded && !v.genListLoading) cloud.LoadGenerations();
-    if (signedIn && !v.myPacksLoaded && !v.myPacksLoading) cloud.LoadMyPacks();
-    if (!m_awaitPackTitle.empty())
-        for (const auto& p : v.myPacks)
-            if (p.title == m_awaitPackTitle)
-            {
-                m_genPack = p.id;
-                m_awaitPackTitle.clear();
-                break;
-            }
 
     // not signed in, or signed in before generating was asked for (development aid: a screenshot of the panel without that)
     static const bool layoutOnly = std::getenv("SCBEATS_EDITOR_GEN_LAYOUT") != nullptr;
@@ -2069,13 +1994,13 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         ImGui::SetNextItemWidth(x + w - cx);
         if (model && model->loop)
         {
-            static const int bars[] = {1, 2, 4, 8};
-            if (ImGui::BeginCombo("##genbars", (std::to_string(m_genBars) + (m_genBars == 1 ? " bar" : " bars")).c_str()))
-            {
-                for (int b : bars)
-                    if (ImGui::Selectable((std::to_string(b) + (b == 1 ? " bar" : " bars")).c_str(), b == m_genBars)) m_genBars = b;
-                ImGui::EndCombo();
-            }
+            static const int bars[] = {1, 2, 4};
+            static const char* const labels[] = {"1 bar", "2 bars", "4 bars"};
+            int cur = 1;
+            for (int b = 0; b < 3; ++b)
+                if (bars[b] == m_genBars) cur = b;
+            const int pick = Segmented("genbars", labels, 3, cur, cx, cy, x + w - cx, PX(26));
+            if (pick >= 0) m_genBars = bars[pick];
         }
         else if (model)
         {
@@ -2086,27 +2011,6 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         cy += PX(28) + PX(4);
     }
 
-    // where new sounds go
-    {
-        const samplecloud::UserPack* pack = nullptr;
-        for (const auto& p : v.myPacks)
-            if (p.id == m_genPack) pack = &p;
-        ImGui::SetCursorScreenPos(ImVec2(x, cy));
-        ImGui::SetNextItemWidth(w - PX(76));
-        const std::string label = pack ? "Into pack: " + pack->title : "Into pack: none";
-        if (ImGui::BeginCombo("##genpack", label.c_str(), ImGuiComboFlags_HeightLarge))
-        {
-            if (ImGui::Selectable("None: keep them in my generations", m_genPack.empty())) m_genPack.clear();
-            PackMenuItems(v, {});
-            ImGui::EndCombo();
-        }
-        ImGui::SetItemTooltip("New sounds go into this pack of yours on sample.cloud when they are done");
-        ImGui::PopFont();
-        if (Button("mypacks", "My packs", x + w - PX(72), cy, PX(72), PX(28)))
-            platform::OpenUrl(pack ? ("https://sample.cloud/library/packs/" + pack->id).c_str() : CloudSession::MyPacksUrl().c_str());
-        ImGui::PushFont(m_fontSmall);
-        cy += PX(28) + PX(6);
-    }
     ImGui::PopFont();
 
     // generate
@@ -2136,7 +2040,7 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
                     rq.keyScale = m_genKey >= 12 ? "minor" : "major";
                 }
                 if (model->lyrics) rq.lyrics = m_genLyrics;
-                cloud.Generate(rq, m_genPack);
+                cloud.Generate(rq);
             }
         }
         if (!room) ImGui::SetItemTooltip("%d are being made; wait for one to finish", v.genUsage.pending);
@@ -2150,8 +2054,6 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         if (v.genUsage.pending > 0) info += (info.empty() ? "" : "  ·  ") + std::to_string(v.genUsage.pending) + " in the works";
         if (!v.genError.empty())
             TextClipped(m_fontSmall, x, cy, w, kRedColor, v.genError);
-        else if (!v.packsMessage.empty())
-            TextClipped(m_fontSmall, x, cy, w, 0x6fa7c8, v.packsMessage);
         else
             TextClipped(m_fontSmall, x, cy, w, kDimColor, info);
         cy += m_fontSmall->FontSize + PX(6);
@@ -2177,7 +2079,7 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         const bool done = g.Done() && !g.audioUrl.empty();
         const bool selected = m_selectedGen == g.id;
         const bool previewing = v.previewId == g.id;
-        ImGui::InvisibleButton("##row", ImVec2(rw - PX(66), rowH));
+        ImGui::InvisibleButton("##row", ImVec2(rw - PX(34), rowH));
         const bool hovered = ImGui::IsItemHovered();
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
         {
@@ -2198,11 +2100,9 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         if (ImGui::BeginPopupContextItem("##genmenu"))
         {
             if (done && ImGui::Selectable(("Put on pad " + PadName(selPad)).c_str())) cloud.UseGeneration(g.id, selPad);
-            if (done && ImGui::BeginMenu("Add to pack"))
-            {
-                PackMenuItems(v, g.id);
-                ImGui::EndMenu();
-            }
+            // packs stay on the site: the sound's page has Add to pack
+            const std::string own = g.assetId.empty() ? g.privateAssetId : g.assetId;
+            if (done && !own.empty() && ImGui::Selectable("Add to a pack on sample.cloud...")) platform::OpenUrl(CloudSession::SoundPageUrl(own).c_str());
             if (!g.prompt.empty() && ImGui::Selectable("Use this prompt")) std::snprintf(m_genPrompt, sizeof m_genPrompt, "%s", g.prompt.c_str());
             ImGui::Separator();
             if (ImGui::Selectable("Delete")) cloud.DeleteGeneration(g.id);
@@ -2227,7 +2127,7 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
                 cdl->AddTriangleFilled(ImVec2(c.x - PX(3), c.y - PX(5)), ImVec2(c.x - PX(3), c.y + PX(5)), ImVec2(c.x + PX(5), c.y), Col(0xaab0b7));
         }
         const float tx = rp.x + PX(34);
-        const float tmax = rw - PX(34) - PX(70);
+        const float tmax = rw - PX(34) - PX(40);
         TextClipped(m_fontRegular, tx, rp.y + PX(5), tmax, done ? kTextColor : 0xa7adb4, g.prompt);
         std::string sub = g.modelLabel;
         auto add = [&](const std::string& s) {
@@ -2239,8 +2139,6 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         {
             if (g.bars > 0) add(std::to_string(g.bpm) + " BPM, " + std::to_string(g.bars) + (g.bars == 1 ? " bar" : " bars"));
             add(Duration(g.durationMs));
-            if (const auto it = v.genPacks.find(g.id); it != v.genPacks.end())
-                for (const auto& t : it->second) add("in " + t);
             if (v.genFetchingId == g.id) add("getting it...");
         }
         else
@@ -2248,17 +2146,6 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         TextClipped(m_fontSmall, tx, rp.y + PX(25), tmax, g.status == "failed" ? kWarnColor : kDimColor, sub);
         if (done)
         {
-            // add to a pack
-            ImGui::SetCursorScreenPos(ImVec2(rp.x + rw - PX(64), rp.y + PX(9)));
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
-            if (ImGui::Button("+##pack", ImVec2(PX(28), PX(28)))) ImGui::OpenPopup("##addpack");
-            ImGui::PopStyleVar();
-            ImGui::SetItemTooltip("Add it to one of your packs on sample.cloud");
-            if (ImGui::BeginPopup("##addpack"))
-            {
-                PackMenuItems(v, g.id);
-                ImGui::EndPopup();
-            }
             // to the selected pad
             ImGui::SetCursorScreenPos(ImVec2(rp.x + rw - PX(32), rp.y + PX(9)));
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
@@ -2275,7 +2162,6 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
     }
     ImGui::Dummy(ImVec2(1, PX(4)));
     ImGui::EndChild();
-    DrawNewPackPopup();
 }
 
 // =====================================================================================

@@ -57,9 +57,9 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   plugin's). Ideas under the prompt fill it in for a bass note, an 808, a pad chord, a vocal hook, a
   sax lick or a drum loop ({note} in a prompt becomes the note picked beside it), and the model's own
   examples are a click away. Up to three takes at once. A finished sound goes onto a pad (button,
-  double-click or drag) as your own unlisted sound on sample.cloud, so a saved kit keeps it, and into
-  your packs (**Into pack** for every new sound, or **+** for one; private, unlisted or public).
-  Free with an account within a daily limit; it needs a confirmed email.
+  double-click or drag) as your own unlisted sound on sample.cloud, so a saved kit keeps it; its
+  page on sample.cloud puts it into your packs. Free with an account within a daily limit; it needs
+  a confirmed email.
 - **Your own files:** drop WAV, AIFF, FLAC, MP3 or Ogg files onto a pad (several fill the pads after
   it), or load them from the pad's menu.
 - **Kits on sample.cloud:** signed in, **Save** keeps the kit in your account (private, unlisted
