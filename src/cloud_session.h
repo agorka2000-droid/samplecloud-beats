@@ -93,9 +93,11 @@ public:
         std::string instrument;
         std::string character;
         std::string genre;
+        int mine = 0; ///< 0 all sounds, 1 without the ones the user disliked, 2 only the user's favorites
         bool operator==(const SearchFilters& o) const
         {
-            return q == o.q && sampleType == o.sampleType && instrument == o.instrument && character == o.character && genre == o.genre;
+            return q == o.q && sampleType == o.sampleType && instrument == o.instrument && character == o.character && genre == o.genre &&
+                   mine == o.mine;
         }
         bool operator!=(const SearchFilters& o) const { return !(*this == o); }
     };
@@ -148,6 +150,13 @@ public:
         std::string nextCursor;
         int64_t total = -1;
         std::string searchError;
+
+        // the user's own marks, kept apart as on the site: favorites are what they saved for
+        // themselves; a like or dislike is a public vote (the site's private stars are not here)
+        std::vector<std::string> favoriteIds; ///< newest first
+        std::set<std::string> favorites, liked, disliked;
+        bool marksLoaded = false;
+        std::string markError;
 
         // sounds getting onto this computer
         std::map<std::string, SoundStatus> sounds;
@@ -223,6 +232,12 @@ public:
 
     void Search(const SearchFilters& filters, bool more);
 
+    // favorites and votes on sounds
+    void LoadMarks();
+    void SetFavorite(const std::string& assetId, bool favorite);
+    void SetVote(const std::string& assetId, int vote); ///< 1 like, -1 dislike, 0 none
+    void ClearMarkError();
+
     /// Gets a sound onto this computer and decodes it (once per id, unless retry).
     void RequestSound(const std::string& assetId, const SoundInfo& info, bool retry = false);
     /// A file on this computer (a pad with "file:<path>").
@@ -231,6 +246,8 @@ public:
     void DeclineTerms();
     /// Decodes a sound's MP3 preview to listen to.
     void RequestPreview(const std::string& assetId, const std::string& url);
+    /// The preview stopped or played to its end: its row shows play again. Empty id = whichever.
+    void EndPreview(const std::string& assetId = {});
 
     void LoadKits();
     void OpenKit(const std::string& id);
@@ -280,6 +297,8 @@ private:
     void SetGenerationError(View& v, const samplecloud::Error& e);
     void StartGenerationPolling();
     void PollGenerations();
+    bool LoadMarksNow(); ///< on a job thread
+    void SearchFavorites(const SearchFilters& filters, bool more, const std::string& cursor);
 
     std::shared_ptr<samplecloud::Client> m_client;
     std::function<void()> m_requestMainThread;
@@ -293,10 +312,11 @@ private:
     std::atomic<bool> m_cancelSignIn{false};
     std::atomic<bool> m_stopping{false};
     bool m_polling = false;                       ///< under m_mutex
+    std::map<std::string, samplecloud::Asset> m_favoriteAssets; ///< details of favorites; on m_searchJobs only
 
     // Last members: destroyed (stopped and joined) first.
     LatestJobThread m_accountJobs, m_searchJobs, m_previewJobs, m_kitListJobs, m_genModelJobs, m_genPollJobs;
-    JobQueue m_soundJobs, m_kitJobs, m_genJobs;
+    JobQueue m_soundJobs, m_kitJobs, m_genJobs, m_markJobs;
 };
 
 } // namespace scbeats

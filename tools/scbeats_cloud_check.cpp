@@ -7,7 +7,8 @@
 //
 //   scbeats_cloud_check            run the checks (needs a session)
 //   scbeats_cloud_check --sign-in  sign in first (device flow: open the link and enter the code)
-//   scbeats_cloud_check --generate generate a sound into a new private pack and onto a pad (then deletes both)
+//   scbeats_cloud_check --generate generate a sound onto a pad (then deletes the generation)
+//   scbeats_cloud_check --marks    favorite and dislike a sound, see the filters, then take both back
 
 #include "audio_file.h"
 #include "cloud_session.h"
@@ -15,6 +16,7 @@
 
 #include <samplecloud/samplecloud.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -172,6 +174,91 @@ int GenerateChecks(CloudSession& s)
     std::printf(g_failed ? "%d check(s) failed\n" : "all checks passed\n", g_failed);
     return g_failed ? 1 : 0;
 }
+/// Runs a search and returns the ids it found.
+std::vector<std::string> SearchIds(CloudSession& s, const CloudSession::SearchFilters& f)
+{
+    s.Search(f, false);
+    std::vector<std::string> ids;
+    WaitFor(s, [&](const CloudSession::View& v) {
+        if (v.filters != f || v.searching) return false;
+        ids.clear();
+        for (const auto& a : v.results) ids.push_back(a.id);
+        return true;
+    }, 120);
+    return ids;
+}
+
+bool Contains(const std::vector<std::string>& ids, const std::string& id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); }
+
+/// Reloads the marks from the server and reads one sound's.
+void Marks(CloudSession& s, const std::string& id, bool& fav, int& vote)
+{
+    s.Read([](const CloudSession::View&) {});
+    s.LoadMarks();
+    Sleep(300);
+    WaitFor(s, [](const CloudSession::View& v) { return v.marksLoaded; }, 60);
+    Sleep(1500); // the reload's answer
+    s.Read([&](const CloudSession::View& v) {
+        fav = v.favorites.count(id) > 0;
+        vote = v.liked.count(id) ? 1 : v.disliked.count(id) ? -1 : 0;
+    });
+}
+
+/// --marks: favorites and votes as the browser uses them; the account ends as it began.
+int MarkChecks(CloudSession& s)
+{
+    Check(WaitFor(s, [](const CloudSession::View& v) { return v.marksLoaded || !v.markError.empty(); }, 60), "marks: favorites and votes load");
+    std::string err;
+    size_t favCount = 0, likeCount = 0, dislikeCount = 0;
+    s.Read([&](const CloudSession::View& v) {
+        err = v.markError;
+        favCount = v.favorites.size(), likeCount = v.liked.size(), dislikeCount = v.disliked.size();
+    });
+    Check(err.empty(), "marks: no error" + (err.empty() ? std::string() : " (" + err + ")"));
+    std::printf("      %zu favorites, %zu liked, %zu disliked\n", favCount, likeCount, dislikeCount);
+
+    CloudSession::SearchFilters all;
+    const auto newest = SearchIds(s, all);
+    Check(!newest.empty(), "search: the newest sounds");
+    std::string id;
+    s.Read([&](const CloudSession::View& v) {
+        for (const auto& x : newest)
+            if (id.empty() && !v.favorites.count(x) && !v.liked.count(x) && !v.disliked.count(x)) id = x;
+    });
+    Check(!id.empty(), "a sound with no marks: " + id);
+    if (id.empty()) return 1;
+
+    // a favorite
+    s.SetFavorite(id, true);
+    bool fav = false;
+    int vote = 0;
+    Marks(s, id, fav, vote);
+    Check(fav, "favorite: saved on sample.cloud");
+    CloudSession::SearchFilters favs;
+    favs.mine = 2;
+    Check(Contains(SearchIds(s, favs), id), "Favorites: the sound is listed first");
+    CloudSession::SearchFilters favLoops = favs;
+    favLoops.sampleType = "nothing";
+    Check(SearchIds(s, favLoops).empty(), "Favorites: the type filter applies");
+
+    // a dislike
+    s.SetVote(id, -1);
+    Marks(s, id, fav, vote);
+    Check(vote == -1, "dislike: saved on sample.cloud");
+    CloudSession::SearchFilters hide;
+    hide.mine = 1;
+    const auto hidden = SearchIds(s, hide);
+    Check(!hidden.empty() && !Contains(hidden, id), "No dislikes: the disliked sound is left out");
+    Check(Contains(SearchIds(s, all), id), "All sounds: it is there");
+
+    // back as it was
+    s.SetVote(id, 0);
+    s.SetFavorite(id, false);
+    Marks(s, id, fav, vote);
+    Check(!fav && vote == 0, "both taken back");
+    std::printf(g_failed ? "%d check(s) failed\n" : "all checks passed\n", g_failed);
+    return g_failed ? 1 : 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -203,6 +290,7 @@ int main(int argc, char** argv)
     std::printf("signed in\n");
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--generate") == 0) return GenerateChecks(s);
+        else if (std::strcmp(argv[i], "--marks") == 0) return MarkChecks(s);
 
     // an anonymous client: what visitors see
     sc::ClientConfig anonCfg;

@@ -103,6 +103,9 @@ public:
     float Playhead(int pad) const { return m_playhead[size_t(pad)].load(std::memory_order_relaxed); }
     /// The last note-on from the host: note | serial << 8.
     uint32_t LastNote() const { return m_lastNote.load(std::memory_order_relaxed); }
+    /// The serial of the last audition that started, and whether an audition sounds now.
+    uint32_t AuditionStarted() const { return m_auditionStarted.load(std::memory_order_acquire); }
+    bool AuditionSounding() const { return m_auditionSounding.load(std::memory_order_relaxed); }
     float PeakL() { return m_peak[0].exchange(0, std::memory_order_relaxed); }
     float PeakR() { return m_peak[1].exchange(0, std::memory_order_relaxed); }
     FxSlot& Slot(int s) { return m_slots[size_t(s)]; }
@@ -167,6 +170,8 @@ private:
     std::array<std::atomic<uint32_t>, kPads> m_hits{};
     std::array<std::atomic<float>, kPads> m_playhead{};
     std::atomic<uint32_t> m_lastNote{0};
+    std::atomic<uint32_t> m_auditionStarted{0};
+    std::atomic<bool> m_auditionSounding{false};
     std::atomic<float> m_peak[2] = {};
 };
 

@@ -571,7 +571,9 @@ void BeatsPlugin::Audition(const std::string& assetId, const std::string& previe
 void BeatsPlugin::StopAudition()
 {
     m_auditionId.clear();
+    m_audition.reset();
     m_engine.StopAudition();
+    if (m_cloud) m_cloud->EndPreview();
 }
 
 void BeatsPlugin::NewKit()
@@ -894,6 +896,13 @@ void BeatsPlugin::OnMainThread()
                 MarkHostDirty();
                 break;
             }
+        }
+        // the preview played to its end: its row shows play again
+        if (m_audition && !m_auditionId.empty() && m_engine.AuditionStarted() == m_auditionSerial && !m_engine.AuditionSounding())
+        {
+            m_cloud->EndPreview(m_auditionId);
+            m_auditionId.clear();
+            m_audition.reset();
         }
     }
     {

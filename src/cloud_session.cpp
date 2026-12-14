@@ -324,6 +324,7 @@ void CloudSession::CheckAccount()
             v.accountMessage = Friendly(me.error());
         }
     });
+    if (me) LoadMarks();
 }
 
 void CloudSession::SignIn()
@@ -396,6 +397,12 @@ void CloudSession::SignOut()
             v.accountMessage.clear();
             v.myKits.clear();
             v.kitsLoaded = false;
+            v.favoriteIds.clear();
+            v.favorites.clear();
+            v.liked.clear();
+            v.disliked.clear();
+            v.marksLoaded = false;
+            v.markError.clear();
         });
     });
 }
@@ -414,6 +421,12 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
         needTaxonomy = v.instrumentTerms.empty();
     });
     m_searchJobs.Post([this, filters, more, cursor, needTaxonomy] {
+        bool marks = true;
+        if (filters.mine != 0)
+        {
+            Read([&](const View& v) { marks = v.marksLoaded; });
+            if (!marks) marks = LoadMarksNow();
+        }
         if (needTaxonomy)
             if (auto tx = m_client->GetTaxonomy("en"))
             {
@@ -431,6 +444,11 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                     v.genreTerms = std::move(genre);
                 });
             }
+        if (filters.mine == 2)
+        {
+            SearchFavorites(filters, more, cursor);
+            return;
+        }
         // samples only, like the pads page: one-shots and loops
         sc::AssetQuery q;
         q.q = filters.q;
@@ -457,11 +475,219 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                 return;
             }
             if (!more) v.results.clear();
-            for (auto& a : page->items) v.results.push_back(std::move(a));
+            for (auto& a : page->items)
+                if (filters.mine != 1 || !v.disliked.count(a.id)) v.results.push_back(std::move(a)); // without the disliked
             v.hasMore = page->hasMore && !page->nextCursor.empty();
             v.nextCursor = page->nextCursor;
             v.total = page->total ? *page->total : -1;
         });
+    });
+}
+
+// --- favorites and votes -----------------------------------------------------------------------
+
+namespace
+{
+bool Has(const std::string& text, const std::string& lowerNeedle) { return lowerNeedle.empty() || Lower(text).find(lowerNeedle) != std::string::npos; }
+
+bool AnyHas(const std::vector<std::string>& texts, const std::string& lowerNeedle)
+{
+    for (const auto& t : texts)
+        if (Has(t, lowerNeedle)) return true;
+    return false;
+}
+
+std::string TermLabel(const std::vector<CloudSession::Term>& terms, const std::string& value)
+{
+    for (const auto& t : terms)
+        if (t.value == value) return Lower(t.label);
+    auto slash = value.find_last_of("/:");
+    return Lower(slash == std::string::npos ? value : value.substr(slash + 1));
+}
+
+std::string MarkProblem(const sc::Error& e)
+{
+    if (e.code == "email_not_verified") return "Confirm your email address on sample.cloud to vote.";
+    if (e.code == "rate_limited") return "Too many votes at once: wait a minute.";
+    if (e.code == "not_votable") return "Only public sounds take votes.";
+    return Friendly(e);
+}
+} // namespace
+
+bool CloudSession::LoadMarksNow()
+{
+    auto favs = m_client->ListFavoriteIds("asset", 1000);
+    auto rates = m_client->ListRatings("asset", 0, 5000);
+    if (!favs || !rates)
+    {
+        const sc::Error& e = !favs ? favs.error() : rates.error();
+        Update([&](View& v) { v.markError = Friendly(e); });
+        return false;
+    }
+    Update([&](View& v) {
+        v.favoriteIds = *favs;
+        v.favorites = std::set<std::string>(favs->begin(), favs->end());
+        v.liked.clear();
+        v.disliked.clear();
+        for (const auto& r : *rates)
+            if (r.vote == 1)
+                v.liked.insert(r.targetId);
+            else if (r.vote == -1)
+                v.disliked.insert(r.targetId);
+        v.marksLoaded = true;
+        v.markError.clear();
+    });
+    return true;
+}
+
+void CloudSession::LoadMarks()
+{
+    m_markJobs.Post([this] { LoadMarksNow(); });
+}
+
+void CloudSession::SetFavorite(const std::string& assetId, bool favorite)
+{
+    Update([&](View& v) {
+        auto& ids = v.favoriteIds;
+        ids.erase(std::remove(ids.begin(), ids.end(), assetId), ids.end());
+        if (favorite)
+        {
+            ids.insert(ids.begin(), assetId);
+            v.favorites.insert(assetId);
+        }
+        else
+            v.favorites.erase(assetId);
+        v.markError.clear();
+    });
+    m_markJobs.Post([this, assetId, favorite] {
+        auto r = m_client->SetFavorite("asset", assetId, favorite);
+        if (r) return;
+        Update([&](View& v) { // back as it was
+            auto& ids = v.favoriteIds;
+            ids.erase(std::remove(ids.begin(), ids.end(), assetId), ids.end());
+            if (favorite)
+                v.favorites.erase(assetId);
+            else
+            {
+                ids.insert(ids.begin(), assetId);
+                v.favorites.insert(assetId);
+            }
+            v.markError = MarkProblem(r.error());
+        });
+        HandleSignedOutError(r.error());
+    });
+}
+
+void CloudSession::SetVote(const std::string& assetId, int vote)
+{
+    int was = 0;
+    Update([&](View& v) {
+        was = v.liked.count(assetId) ? 1 : v.disliked.count(assetId) ? -1 : 0;
+        v.liked.erase(assetId);
+        v.disliked.erase(assetId);
+        if (vote == 1) v.liked.insert(assetId);
+        if (vote == -1) v.disliked.insert(assetId);
+        v.markError.clear();
+    });
+    m_markJobs.Post([this, assetId, vote, was] {
+        auto r = m_client->SetVote("asset", assetId, vote);
+        if (r) return;
+        Update([&](View& v) {
+            v.liked.erase(assetId);
+            v.disliked.erase(assetId);
+            if (was == 1) v.liked.insert(assetId);
+            if (was == -1) v.disliked.insert(assetId);
+            v.markError = MarkProblem(r.error());
+        });
+        HandleSignedOutError(r.error());
+    });
+}
+
+void CloudSession::ClearMarkError()
+{
+    Update([](View& v) { v.markError.clear(); });
+}
+
+/// The user's favorites as a search: the API has no such filter, so the sounds are fetched one by
+/// one (and kept), and the words, type and facets are matched here. The cursor is an index.
+void CloudSession::SearchFavorites(const SearchFilters& filters, bool more, const std::string& cursor)
+{
+    std::vector<std::string> ids;
+    std::string inst, character, genre;
+    Read([&](const View& v) {
+        ids = v.favoriteIds;
+        if (!filters.instrument.empty()) inst = TermLabel(v.instrumentTerms, filters.instrument);
+        if (!filters.character.empty()) character = TermLabel(v.characterTerms, filters.character);
+        if (!filters.genre.empty()) genre = TermLabel(v.genreTerms, filters.genre);
+    });
+    std::vector<std::string> words;
+    {
+        std::string w;
+        for (char c : Lower(filters.q) + " ")
+            if (std::isspace(static_cast<unsigned char>(c)))
+            {
+                if (!w.empty()) words.push_back(w);
+                w.clear();
+            }
+            else
+                w += c;
+    }
+    auto matches = [&](const sc::Asset& a) {
+        if (!filters.sampleType.empty() && a.sampleType != filters.sampleType) return false;
+        for (const auto& w : words)
+            if (!Has(a.title, w) && !(a.pack && Has(a.pack->title, w)) && !Has(a.publisherName, w) && !AnyHas(a.tags, w) &&
+                !AnyHas(a.instruments, w) && !AnyHas(a.genres, w) && !AnyHas(a.moods, w))
+                return false;
+        if (!inst.empty() && !AnyHas(a.instruments, inst) && !AnyHas(a.tags, inst)) return false;
+        if (!genre.empty() && !AnyHas(a.genres, genre) && !AnyHas(a.tags, genre)) return false;
+        if (!character.empty() && !AnyHas(a.moods, character) && !AnyHas(a.tags, character)) return false;
+        return true;
+    };
+    size_t at = more && !cursor.empty() ? size_t(std::max(0, std::atoi(cursor.c_str()))) : 0;
+    if (!more)
+        Update([&](View& v) {
+            if (v.filters != filters) return;
+            v.results.clear();
+            v.total = -1;
+        });
+    constexpr int kPage = 30;
+    int found = 0;
+    std::string error;
+    for (; at < ids.size() && found < kPage && !m_stopping; ++at)
+    {
+        bool stale = false;
+        Read([&](const View& v) { stale = v.filters != filters; });
+        if (stale) return; // a newer search took over
+        auto it = m_favoriteAssets.find(ids[at]);
+        if (it == m_favoriteAssets.end())
+        {
+            auto a = m_client->GetAsset(ids[at]);
+            if (!a)
+            {
+                if (a.error().kind == sc::Error::Kind::Network)
+                {
+                    error = Friendly(a.error());
+                    break;
+                }
+                continue; // gone or hidden: left out
+            }
+            it = m_favoriteAssets.emplace(ids[at], std::move(*a)).first;
+        }
+        if (it->second.kind != "sample" || !matches(it->second)) continue;
+        ++found;
+        sc::Asset copy = it->second;
+        Update([&](View& v) {
+            if (v.filters == filters) v.results.push_back(std::move(copy));
+        });
+    }
+    Update([&](View& v) {
+        if (v.filters != filters) return;
+        v.searching = false;
+        v.searched = true;
+        v.searchError = error;
+        v.hasMore = error.empty() && at < ids.size();
+        v.nextCursor = std::to_string(at);
+        v.total = v.hasMore ? -1 : int64_t(v.results.size()); // the count is known at the end
     });
 }
 
@@ -647,6 +873,13 @@ void CloudSession::RequestPreview(const std::string& assetId, const std::string&
         r.assetId = assetId;
         r.audio = std::move(a);
         Post(std::move(r));
+    });
+}
+
+void CloudSession::EndPreview(const std::string& assetId)
+{
+    Update([&](View& v) {
+        if (assetId.empty() || v.previewId == assetId) v.previewId.clear();
     });
 }
 

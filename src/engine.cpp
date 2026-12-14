@@ -179,6 +179,9 @@ void Engine::BeginBlock(uint32_t frames, double bpm)
             v->env = v->level = v->sustain = 0.9f;
             v->decayCoef = 0;
             v->serial = ++m_serial;
+            // sounding first: the editor reads started, then sounding
+            m_auditionSounding.store(true, std::memory_order_relaxed);
+            m_auditionStarted.store(uint32_t(c.value), std::memory_order_release);
             break;
         }
         case Command::Type::StopAudition:
@@ -428,14 +431,17 @@ void Engine::EndBlock(float* outL, float* outR, uint32_t frames, const FxSetting
     std::array<uint64_t, kPads> newest{};
     std::array<float, kPads> head;
     head.fill(-1);
+    bool audition = false;
     for (const auto& v : m_voices)
     {
+        if (v.active && v.pad < 0) audition = true;
         if (!v.active || v.pad < 0 || v.serial < newest[size_t(v.pad)]) continue;
         newest[size_t(v.pad)] = v.serial;
         const double f = double(v.buf->Frames());
         head[size_t(v.pad)] = f > 0 ? float(std::clamp(v.pos / f, 0.0, 1.0)) : -1.0f;
     }
     for (int i = 0; i < kPads; ++i) m_playhead[size_t(i)].store(head[size_t(i)], std::memory_order_relaxed);
+    m_auditionSounding.store(audition, std::memory_order_relaxed);
 }
 
 void Engine::ResetFx()

@@ -124,6 +124,7 @@ EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), 
     // and SCBEATS_EDITOR_VIEW=upload with the question Save asks about the pads' own files
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "fx") == 0) m_view = View::Fx;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "upload") == 0) m_uploadAsk = true;
+    if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "favorites") == 0) m_filters.mine = 2;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "generate", 8) == 0)
     {
         m_genTab = true;
@@ -1660,6 +1661,63 @@ void EditorUi::DrawEnvelope(float x, float y, float w, float h)
 // the browser
 // =====================================================================================
 
+namespace
+{
+/// A heart, as the site's favorites button, in a box of `size` around c.
+void Heart(ImDrawList* dl, ImVec2 c, float size, ImU32 col, bool filled)
+{
+    const float k = size / 16.0f;
+    auto P = [&](float x, float y) { return ImVec2(c.x + (x - 8) * k, c.y + (y - 8) * k); };
+    dl->PathLineTo(P(8, 14));
+    dl->PathBezierCubicCurveTo(P(8, 14), P(1.5f, 9.8f), P(1.5f, 5.6f));
+    dl->PathBezierCubicCurveTo(P(1.5f, 3.5f), P(3.1f, 2), P(5, 2));
+    dl->PathBezierCubicCurveTo(P(6.3f, 2), P(7.4f, 2.7f), P(8, 3.8f));
+    dl->PathBezierCubicCurveTo(P(8.6f, 2.7f), P(9.7f, 2), P(11, 2));
+    dl->PathBezierCubicCurveTo(P(12.9f, 2), P(14.5f, 3.5f), P(14.5f, 5.6f));
+    dl->PathBezierCubicCurveTo(P(14.5f, 9.8f), P(8, 14), P(8, 14));
+    if (filled)
+        dl->PathFillConcave(col);
+    else
+        dl->PathStroke(col, ImDrawFlags_Closed, std::max(1.0f, 1.3f * k));
+}
+
+/// A thumb up (or down), as the site's like and dislike buttons.
+void Thumb(ImDrawList* dl, ImVec2 c, float size, ImU32 col, bool up, bool filled)
+{
+    const float k = size / 16.0f;
+    auto P = [&](float x, float y) {
+        if (!up) x = 16 - x, y = 16 - y;
+        return ImVec2(c.x + (x - 8) * k, c.y + (y - 8) * k);
+    };
+    const float lw = std::max(1.0f, 1.2f * k);
+    // the cuff
+    dl->PathLineTo(P(1.5f, 7));
+    dl->PathLineTo(P(4.1f, 7));
+    dl->PathLineTo(P(4.1f, 14.5f));
+    dl->PathLineTo(P(1.5f, 14.5f));
+    if (filled)
+        dl->PathFillConvex(col);
+    else
+        dl->PathStroke(col, ImDrawFlags_Closed, lw);
+    // the hand
+    dl->PathLineTo(P(5.3f, 14.5f));
+    dl->PathLineTo(P(5.3f, 7.2f));
+    dl->PathLineTo(P(8.4f, 1.8f));
+    dl->PathBezierCubicCurveTo(P(9.4f, 1.8f), P(10.1f, 2.6f), P(9.9f, 3.6f));
+    dl->PathLineTo(P(9.4f, 6));
+    dl->PathLineTo(P(13.2f, 6));
+    dl->PathBezierCubicCurveTo(P(14.1f, 6), P(14.8f, 6.9f), P(14.6f, 7.8f));
+    dl->PathLineTo(P(13.3f, 13.3f));
+    dl->PathBezierCubicCurveTo(P(13.1f, 14.0f), P(12.5f, 14.5f), P(11.8f, 14.5f));
+    if (filled)
+        dl->PathFillConcave(col);
+    else
+        dl->PathStroke(col, ImDrawFlags_Closed, lw);
+}
+
+constexpr uint32_t kFavoriteColor = 0xff6f91;
+} // namespace
+
 void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float w, float h)
 {
     Chassis(x, y, w, h);
@@ -1777,6 +1835,30 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
     facet("##genre", "Genre", v.genreTerms, m_filters.genre, ix + (fw + PX(4)) * 2, fw);
     cy += PX(30) + PX(6);
 
+    // whose: everything, without what the user disliked, or only their favorites
+    const bool signedIn = v.account == CloudSession::Account::SignedIn;
+    if (signedIn)
+    {
+        const char* mine[] = {"All sounds", "No dislikes", "Favorites"};
+        const int mc = Segmented("mine", mine, 3, m_filters.mine, ix, cy, iw, PX(26));
+        if (mc >= 0 && mc != m_filters.mine)
+        {
+            m_filters.mine = mc;
+            m_filters.q = m_query;
+            m_plugin.Cloud().Search(m_filters, false);
+        }
+        cy += PX(26) + PX(6);
+        if (!v.markError.empty())
+        {
+            TextClipped(m_fontSmall, ix, cy, iw - PX(24), kRedColor, v.markError);
+            ImGui::SetCursorScreenPos(ImVec2(ix + iw - PX(20), cy - PX(2)));
+            if (ImGui::SmallButton("x##markerr")) m_plugin.Cloud().ClearMarkError();
+            cy += m_fontSmall->FontSize + PX(6);
+        }
+    }
+    else if (m_filters.mine != 0 && v.account == CloudSession::Account::SignedOut)
+        m_filters.mine = 0;
+
     // results
     const float listH = y + h - PX(10) - cy;
     Well(ix, cy, iw, listH, 6);
@@ -1786,7 +1868,8 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
     const float rowH = PX(46);
     const float rw = ImGui::GetContentRegionAvail().x;
     if (!v.searchError.empty()) ImGui::TextColored(Col4(kRedColor), "%s", v.searchError.c_str());
-    if (v.searched && v.results.empty() && !v.searching) ImGui::TextDisabled("  Nothing found.");
+    if (v.searched && v.results.empty() && !v.searching)
+        ImGui::TextDisabled(v.filters.mine == 2 && v.favorites.empty() ? "  No favorites yet: the heart on a sound saves it here." : "  Nothing found.");
     const int selPad = m_plugin.SelectedPad();
     for (size_t i = 0; i < v.results.size(); ++i)
     {
@@ -1795,7 +1878,8 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
         const ImVec2 rp = ImGui::GetCursorScreenPos();
         const bool selected = m_selectedResult == a.id;
         const bool previewing = v.previewId == a.id;
-        ImGui::InvisibleButton("##row", ImVec2(rw - PX(34), rowH));
+        const float marksW = signedIn ? PX(72) : 0; // heart, like, dislike
+        ImGui::InvisibleButton("##row", ImVec2(rw - PX(34) - marksW, rowH));
         const bool hovered = ImGui::IsItemHovered();
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
         {
@@ -1824,7 +1908,7 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
         else
             cdl->AddTriangleFilled(ImVec2(c.x - PX(3), c.y - PX(5)), ImVec2(c.x - PX(3), c.y + PX(5)), ImVec2(c.x + PX(5), c.y), Col(0xaab0b7));
         const float tx = rp.x + PX(34);
-        const float tmax = rw - PX(34) - PX(40);
+        const float tmax = rw - PX(34) - PX(40) - marksW;
         TextClipped(m_fontRegular, tx, rp.y + PX(5), tmax, kTextColor, a.title);
         std::string sub;
         auto add = [&](const std::string& s) {
@@ -1838,6 +1922,34 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
         add(Duration(a.durationMs));
         add(a.pack ? a.pack->title : a.publisherName);
         TextClipped(m_fontSmall, tx, rp.y + PX(25), tmax, kDimColor, sub);
+        // favorite, like, dislike
+        if (signedIn)
+        {
+            const bool fav = v.favorites.count(a.id) > 0, liked = v.liked.count(a.id) > 0, disliked = v.disliked.count(a.id) > 0;
+            const float bs = PX(24), bx0 = rp.x + rw - PX(34) - marksW;
+            const float by = rp.y + (rowH - bs) * 0.5f;
+            auto mark = [&](const char* id, int k, bool on, uint32_t onCol, const char* tip) {
+                ImGui::SetCursorScreenPos(ImVec2(bx0 + float(k) * bs, by));
+                const bool click = ImGui::InvisibleButton(id, ImVec2(bs, bs));
+                const bool hov = ImGui::IsItemHovered();
+                if (hov) cdl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), Col(0xffffff, 0.06f), PX(4));
+                ImGui::SetItemTooltip("%s", tip);
+                const ImVec2 c = (ImGui::GetItemRectMin() + ImGui::GetItemRectMax()) * 0.5f;
+                const uint32_t col = on ? onCol : hov ? 0xc4c9ce : 0x6a7077;
+                if (k == 0)
+                    Heart(cdl, c, PX(15), Col(col), on);
+                else
+                    Thumb(cdl, ImVec2(c.x, c.y + (k == 1 ? -PX(0.5f) : PX(0.5f))), PX(14), Col(col), k == 1, on);
+                return click;
+            };
+            if (mark("##fav", 0, fav, kFavoriteColor, fav ? "In your favorites: click to take it out" : "Add to your favorites"))
+                m_plugin.Cloud().SetFavorite(a.id, !fav);
+            if (mark("##like", 1, liked, kAccent, liked ? "You like it: click to take the like back" : "Like: a public vote, as on the site"))
+                m_plugin.Cloud().SetVote(a.id, liked ? 0 : 1);
+            if (mark("##dislike", 2, disliked, kRedColor,
+                     disliked ? "You dislike it: click to take it back" : "Dislike: a public vote; \"No dislikes\" hides these"))
+                m_plugin.Cloud().SetVote(a.id, disliked ? 0 : -1);
+        }
         // to the selected pad
         ImGui::SetCursorScreenPos(ImVec2(rp.x + rw - PX(32), rp.y + PX(9)));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
@@ -1870,6 +1982,58 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
 namespace
 {
 const char* const kKeyTonics[] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+
+/// Word wrap for a one-paragraph field (this ImGui's text boxes do not wrap): the spaces where lines
+/// break become line breaks. The text keeps its length, so the cursor stays; what is sent has spaces
+/// again. Returns whether anything changed.
+bool WrapSpaces(char* buf, int len, float width)
+{
+    ImFont* font = ImGui::GetFont();
+    const float size = ImGui::GetFontSize();
+    bool changed = false;
+    auto set = [&](int i, char c) {
+        if (buf[i] != c) buf[i] = c, changed = true;
+    };
+    int lineStart = 0, lastSpace = -1;
+    for (int i = 0; i <= len; ++i)
+    {
+        if (i < len && buf[i] != ' ' && buf[i] != '\n') continue;
+        if (i < len) set(i, ' ');
+        const float wd = font->CalcTextSizeA(size, FLT_MAX, 0.0f, buf + lineStart, buf + i).x;
+        if (wd > width && lastSpace >= lineStart)
+        {
+            set(lastSpace, '\n');
+            lineStart = lastSpace + 1;
+        }
+        lastSpace = i;
+    }
+    return changed;
+}
+
+int WrapCallback(ImGuiInputTextCallbackData* d)
+{
+    if (WrapSpaces(d->Buf, d->BufTextLen, *static_cast<const float*>(d->UserData))) d->BufDirty = true;
+    return 0;
+}
+
+/// The lengths offered for a model that takes seconds: up to five within its range.
+std::vector<float> GenSecondsOptions(const samplecloud::GenerationModel& m)
+{
+    std::vector<float> out;
+    for (float s : {1.0f, 2.0f, 4.0f, 6.0f, 10.0f, 15.0f, 20.0f, 30.0f})
+        if (s >= m.minSeconds - 1e-6 && s <= m.maxSeconds + 1e-6 && out.size() < 5) out.push_back(s);
+    if (out.empty()) out.push_back(float(std::clamp(m.defaultSeconds, m.minSeconds, m.maxSeconds)));
+    return out;
+}
+
+/// The offered length nearest to what is wanted (0: the model's default).
+int GenSecondsPick(const std::vector<float>& options, float want)
+{
+    int best = 0;
+    for (int i = 1; i < int(options.size()); ++i)
+        if (std::fabs(options[size_t(i)] - want) < std::fabs(options[size_t(best)] - want)) best = i;
+    return best;
+}
 
 std::string KeyLabel(int key) { return key < 0 ? std::string("Any key") : std::string(kKeyTonics[key % 12]) + (key >= 12 ? " minor" : " major"); }
 
@@ -1992,7 +2156,14 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
 
     // the prompt
     ImGui::SetCursorScreenPos(ImVec2(x, cy));
-    if (ImGui::InputTextMultiline("##genprompt", m_genPrompt, sizeof m_genPrompt, ImVec2(w, PX(50)))) m_genRecipe = -1;
+    {
+        const ImGuiStyle& st = ImGui::GetStyle();
+        float wrapW = w - st.FramePadding.x * 2 - st.ScrollbarSize - PX(2);
+        WrapSpaces(m_genPrompt, int(std::strlen(m_genPrompt)), wrapW); // text put in from outside
+        if (ImGui::InputTextMultiline("##genprompt", m_genPrompt, sizeof m_genPrompt, ImVec2(w, PX(50)),
+                                      ImGuiInputTextFlags_CallbackEdit | ImGuiInputTextFlags_CallbackAlways, WrapCallback, &wrapW))
+            m_genRecipe = -1;
+    }
     if (m_genPrompt[0] == 0)
         dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor),
                     model && !model->examples.empty() ? ("e.g. " + model->examples.front()).substr(0, 60).c_str() : "Describe any sound you want, in English");
@@ -2114,9 +2285,14 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         }
         else if (model)
         {
-            float sec = m_genSeconds > 0 ? m_genSeconds : float(model->defaultSeconds);
-            sec = std::clamp(sec, float(model->minSeconds), float(model->maxSeconds));
-            if (ImGui::SliderFloat("##gensec", &sec, float(model->minSeconds), float(model->maxSeconds), "%.1f s")) m_genSeconds = sec;
+            const std::vector<float> opts = GenSecondsOptions(*model);
+            std::vector<std::string> names;
+            for (float o : opts) names.push_back(Fmt("%g s", double(o)));
+            std::vector<const char*> labels;
+            for (const auto& n : names) labels.push_back(n.c_str());
+            const int cur = GenSecondsPick(opts, m_genSeconds > 0 ? m_genSeconds : float(model->defaultSeconds));
+            const int pick = Segmented("gensec", labels.data(), int(labels.size()), cur, cx, cy, x + w - cx, PX(26));
+            if (pick >= 0) m_genSeconds = opts[size_t(pick)];
         }
         cy += PX(28) + PX(4);
     }
@@ -2128,7 +2304,7 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         const char* counts[] = {"x1", "x2", "x3"};
         const int c = Segmented("gencount", counts, 3, m_genCount - 1, x, cy, PX(96), PX(30));
         if (c >= 0) m_genCount = c + 1;
-        const std::string prompt = ReplaceAll(m_genPrompt, "{note}", NoteName(m_genNote));
+        const std::string prompt = ReplaceAll(ReplaceAll(m_genPrompt, "\n", " "), "{note}", NoteName(m_genNote));
         const bool lyricsOk = !(model && model->lyrics) || m_genLyrics[0] != 0;
         const bool room = v.genUsage.maxPending <= 0 || v.genUsage.pending + m_genCount <= v.genUsage.maxPending;
         const bool can = model && prompt.size() >= 3 && lyricsOk && !v.genStarting && room;
@@ -2142,7 +2318,10 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
                 if (model->loop)
                     rq.bars = m_genBars;
                 else
-                    rq.seconds = std::clamp(double(m_genSeconds > 0 ? m_genSeconds : float(model->defaultSeconds)), model->minSeconds, model->maxSeconds);
+                {
+                    const std::vector<float> opts = GenSecondsOptions(*model);
+                    rq.seconds = opts[size_t(GenSecondsPick(opts, m_genSeconds > 0 ? m_genSeconds : float(model->defaultSeconds)))];
+                }
                 if (model->music || model->loop) rq.bpm = GenBpm();
                 if (model->music && m_genKey >= 0)
                 {
@@ -2646,6 +2825,8 @@ void EditorUi::DrawHelp()
                       "Bank A starts at note 36 (C2 here, C1 in some DAWs), the General MIDI kick; a note plays every pad set to it, in any bank.");
     ImGui::BulletText("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "
                       "or drag it onto a pad. Drop audio files from your computer on a pad: several fill the pads after it.");
+    ImGui::BulletText("Favorites and votes (signed in): the heart saves a sound for you; the thumbs are a public like or dislike.\n"
+                      "Above the list: All sounds, No dislikes (hides what you disliked) or only your Favorites.");
     ImGui::BulletText("Pads: Alt-drag a pad onto another to move its sound (the two trade), Ctrl-drag (Cmd on a Mac) to copy it;\n"
                       "over a bank button, that bank opens. Right-click a pad for more.");
     ImGui::BulletText("Tempo sync: loops follow the host's tempo (Host) or the kit's own. Pitch speeds the loop up like a record; "

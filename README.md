@@ -54,6 +54,10 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   quality (the lossless web copy) without signing in. Signed in, sounds come as originals into
   the sample.cloud library on your computer, shared with SampleCloud Player and the command-line
   client; one sign-in serves both plugins.
+- **Favorites, likes and dislikes, kept apart as on the site:** the heart saves a sound to your
+  favorites (for you alone); the thumbs are your public like or dislike. Signed in, the browser
+  shows *All sounds*, *No dislikes* (what you disliked is left out) or only your *Favorites* (the
+  search words, type and facets still apply).
 - **Generate sounds:** the browser's Generate tab makes sounds with sample.cloud's models (as on
   [sample.cloud/generate](https://sample.cloud/generate)): pick a model, describe any sound, and
   set what the model takes (length, key, bars, lyrics for the vocal model; the tempo is the
