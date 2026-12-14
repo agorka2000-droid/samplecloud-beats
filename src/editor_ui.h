@@ -68,6 +68,7 @@ private:
     /// The browser's Generate tab: make sounds with sample.cloud's models, put them on pads and in packs.
     void DrawGenerate(const CloudSession::View& v, float x, float y, float w, float h);
     void ApplyGenRecipe(int recipe);
+    int GenBpm() const; ///< the tempo sounds are made at: the plugin's, 40..220
     /// The pack menu of a generation (or, with an empty id, the pack new sounds go into).
     void PackMenuItems(const CloudSession::View& v, const std::string& generationId);
     void DrawNewPackPopup();
@@ -154,7 +155,6 @@ private:
     char m_genPrompt[301] = {};
     char m_genLyrics[1000] = {};
     float m_genSeconds = 0; ///< 0 = the model's default
-    int m_genBpm = 0;       ///< 0 = the kit's tempo
     int m_genBars = 2;
     int m_genKey = -1; ///< 0..23: C major .. B minor; -1 = the model chooses
     int m_genNote = 36;

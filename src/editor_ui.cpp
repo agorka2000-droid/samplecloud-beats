@@ -1781,12 +1781,12 @@ struct GenRecipe
     const char* lyrics;
 };
 const GenRecipe kGenRecipes[] = {
-    {"Bass note", "sa3-sfx", "Deep electric bass guitar, one sustained note {note}, clean, dry, no reverb", 2.0f, 0, 36, nullptr},
+    {"bass note", "sa3-sfx", "Deep electric bass guitar, one sustained note {note}, clean, dry, no reverb", 2.0f, 0, 36, nullptr},
     {"808", "sa3-sfx", "808 sub bass hit, note {note}, long smooth decay, clean, no distortion", 2.5f, 0, 36, nullptr},
-    {"Pad", "sa3-sfx", "Warm analog synth pad chord, root note {note}, slow attack, lush, wide stereo, sustained", 6.0f, 0, 48, nullptr},
-    {"Vocal", "ace-vocal", "Soulful female R&B vocal hook, intimate, dry, no instruments", 10.0f, 0, -1, "Hold me close tonight\nOoh, don't let go"},
-    {"Sax lick", "ace-music", "Solo tenor saxophone lick, jazzy, expressive, dry, no accompaniment", 10.0f, 0, -1, nullptr},
-    {"Drum loop", "sa3-loop", "Dusty boom bap drum loop, punchy kick, crisp snare, swung hats", 0.0f, 2, -1, nullptr},
+    {"pad chord", "sa3-sfx", "Warm analog synth pad chord, root note {note}, slow attack, lush, wide stereo, sustained", 6.0f, 0, 48, nullptr},
+    {"vocal hook", "ace-vocal", "Soulful female R&B vocal hook, intimate, dry, no instruments", 10.0f, 0, -1, "Hold me close tonight\nOoh, don't let go"},
+    {"sax lick", "ace-music", "Solo tenor saxophone lick, jazzy, expressive, dry, no accompaniment", 10.0f, 0, -1, nullptr},
+    {"drum loop", "sa3-loop", "Dusty boom bap drum loop, punchy kick, crisp snare, swung hats", 0.0f, 2, -1, nullptr},
 };
 constexpr int kGenRecipeCount = int(sizeof kGenRecipes / sizeof kGenRecipes[0]);
 
@@ -1811,6 +1811,8 @@ std::string GenStatus(const samplecloud::Generation& g)
     return {};
 }
 } // namespace
+
+int EditorUi::GenBpm() const { return int(std::lround(std::clamp(m_plugin.EffectiveBpm(), 40.0, 220.0))); }
 
 void EditorUi::ApplyGenRecipe(int recipe)
 {
@@ -1925,17 +1927,6 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         return;
     }
 
-    // starting points
-    const float bw = (w - PX(8)) / 3;
-    for (int i = 0; i < kGenRecipeCount; ++i)
-    {
-        const float bx = x + float(i % 3) * (bw + PX(4)), by = cy + float(i / 3) * (PX(26) + PX(4));
-        ImGui::PushID(i);
-        if (Button("recipe", kGenRecipes[i].name, bx, by, bw, PX(26), m_genRecipe == i)) ApplyGenRecipe(i);
-        ImGui::PopID();
-    }
-    cy += (PX(26) + PX(4)) * 2 + PX(4);
-
     // the model
     const samplecloud::GenerationModel* model = FindModel(v, m_genModel);
     ImGui::PushFont(m_fontSmall);
@@ -1966,10 +1957,10 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
 
     // the prompt
     ImGui::SetCursorScreenPos(ImVec2(x, cy));
-    ImGui::InputTextMultiline("##genprompt", m_genPrompt, sizeof m_genPrompt, ImVec2(w, PX(50)));
+    if (ImGui::InputTextMultiline("##genprompt", m_genPrompt, sizeof m_genPrompt, ImVec2(w, PX(50)))) m_genRecipe = -1;
     if (m_genPrompt[0] == 0)
         dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor),
-                    model && !model->examples.empty() ? ("e.g. " + model->examples.front()).substr(0, 60).c_str() : "Describe the sound, in English");
+                    model && !model->examples.empty() ? ("e.g. " + model->examples.front()).substr(0, 60).c_str() : "Describe any sound you want, in English");
     cy += PX(50) + PX(4);
     if (model && model->lyrics)
     {
@@ -1977,6 +1968,57 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         ImGui::InputTextMultiline("##genlyrics", m_genLyrics, sizeof m_genLyrics, ImVec2(w, PX(40)));
         if (m_genLyrics[0] == 0) dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor), "Lyrics");
         cy += PX(40) + PX(4);
+    }
+
+    // ideas: hints that fill in the prompt (and pick a model that suits them); anything else goes too
+    {
+        ImFont* f = m_fontSmall;
+        const float chipH = f->FontSize + PX(6);
+        float cx = x;
+        dl->AddText(f, f->FontSize, ImVec2(cx, cy + PX(3)), Col(kDimColor), "Ideas:");
+        cx += TextWidth(f, "Ideas:") + PX(6);
+        auto chip = [&](const char* id, const char* label, bool on) {
+            const float cw = TextWidth(f, label) + PX(12);
+            if (cx + cw > x + w)
+            {
+                cx = x;
+                cy += chipH + PX(4);
+            }
+            ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+            const bool clicked = ImGui::InvisibleButton(id, ImVec2(cw, chipH));
+            const bool hov = ImGui::IsItemHovered();
+            dl->AddRect(ImVec2(cx, cy), ImVec2(cx + cw, cy + chipH), Col(on ? kAccent : hov ? 0x6c727a : 0x3a3f45, on ? 0.7f : 1.0f), chipH * 0.5f);
+            dl->AddText(f, f->FontSize, ImVec2(cx + PX(6), cy + PX(3)), Col(on ? kAccent : hov ? kTextColor : 0xaab0b7), label);
+            cx += cw + PX(4);
+            return clicked;
+        };
+        for (int i = 0; i < kGenRecipeCount; ++i)
+        {
+            ImGui::PushID(i);
+            if (chip("##idea", kGenRecipes[i].name, m_genRecipe == i)) ApplyGenRecipe(i);
+            ImGui::SetItemTooltip("%s", kGenRecipes[i].prompt);
+            ImGui::PopID();
+        }
+        if (model && !model->examples.empty())
+        {
+            if (chip("##more", "more...", false)) ImGui::OpenPopup("##examples");
+            ImGui::SetItemTooltip("Prompts that work well with %s", model->label.c_str());
+            if (ImGui::BeginPopup("##examples"))
+            {
+                for (size_t i = 0; i < model->examples.size(); ++i)
+                {
+                    ImGui::PushID(int(i));
+                    if (ImGui::Selectable(model->examples[i].c_str()))
+                    {
+                        std::snprintf(m_genPrompt, sizeof m_genPrompt, "%s", model->examples[i].c_str());
+                        m_genRecipe = -1;
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndPopup();
+            }
+        }
+        cy += chipH + PX(6);
     }
 
     // its settings, on one row
@@ -2001,11 +2043,14 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         }
         if (tempo)
         {
-            int bpm = m_genBpm > 0 ? m_genBpm : int(std::lround(m_plugin.KitBpm()));
+            // the plugin's tempo (the host's, or the kit's BPM at the top): sounds come at the tempo they play at
+            const std::string bpm = std::to_string(GenBpm()) + " BPM";
+            Well(cx, cy, cw, PX(26), 4);
+            dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(cx + (cw - TextWidth(m_fontSmall, bpm.c_str())) * 0.5f, cy + (PX(26) - m_fontSmall->FontSize) * 0.5f),
+                        Col(kLcdText), bpm.c_str());
             ImGui::SetCursorScreenPos(ImVec2(cx, cy));
-            ImGui::SetNextItemWidth(cw);
-            if (ImGui::DragInt("##genbpm", &bpm, 0.2f, 40, 220, "%d BPM", ImGuiSliderFlags_AlwaysClamp)) m_genBpm = bpm;
-            ImGui::SetItemTooltip("The tempo to make it at; it starts at the kit's");
+            ImGui::InvisibleButton("##genbpm", ImVec2(cw, PX(26)));
+            ImGui::SetItemTooltip("The tempo of the plugin (Host, or the BPM at the top); change it there");
             cx += cw + PX(4);
         }
         if (model && model->music)
@@ -2084,7 +2129,7 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
                     rq.bars = m_genBars;
                 else
                     rq.seconds = std::clamp(double(m_genSeconds > 0 ? m_genSeconds : float(model->defaultSeconds)), model->minSeconds, model->maxSeconds);
-                if (model->music || model->loop) rq.bpm = m_genBpm > 0 ? m_genBpm : int(std::lround(std::clamp(m_plugin.KitBpm(), 40.0, 220.0)));
+                if (model->music || model->loop) rq.bpm = GenBpm();
                 if (model->music && m_genKey >= 0)
                 {
                     rq.keyTonic = kKeyTonics[m_genKey % 12];

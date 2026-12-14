@@ -52,9 +52,11 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   the sample.cloud library on your computer, shared with SampleCloud Player and the command-line
   client; one sign-in serves both plugins.
 - **Generate sounds:** the browser's Generate tab makes sounds with sample.cloud's models (as on
-  [sample.cloud/generate](https://sample.cloud/generate)): starting points for a bass note, an 808, a
-  pad chord, a vocal hook, a sax lick and a drum loop, or any prompt, with the note, tempo, key, bars
-  or lyrics the model takes, up to three takes at once. A finished sound goes onto a pad (button,
+  [sample.cloud/generate](https://sample.cloud/generate)): pick a model, describe any sound, and
+  set what the model takes (length, key, bars, lyrics for the vocal model; the tempo is the
+  plugin's). Ideas under the prompt fill it in for a bass note, an 808, a pad chord, a vocal hook, a
+  sax lick or a drum loop ({note} in a prompt becomes the note picked beside it), and the model's own
+  examples are a click away. Up to three takes at once. A finished sound goes onto a pad (button,
   double-click or drag) as your own unlisted sound on sample.cloud, so a saved kit keeps it, and into
   your packs (**Into pack** for every new sound, or **+** for one; private, unlisted or public).
   Free with an account within a daily limit; it needs a confirmed email.
