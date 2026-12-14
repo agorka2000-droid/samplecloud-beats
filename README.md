@@ -45,6 +45,9 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   release, start and end markers on the waveform (they move finer than the mouse, with a close-up
   of the marker while it moves; drag the middle to move the whole part), one shot, mono, gate and
   loop modes, eight choke groups.
+- **Delay and reverb sends per pad:** the DELAY and REVERB knobs of a pad send it to them (after its
+  envelope, pan and filter); the strip under the pads sets them up (time, feedback, tone; size,
+  tone, pre-delay), and their MIX sends the whole kit as before. Saved like the filter.
 - **A filter per pad:** a low cut (high-pass) and a high cut (low-pass), 12 dB/octave, as two
   points on a curve (FILTER, beside ENVELOPE): left-right sets where a point cuts, up-down its
   resonance; a double-click switches it off. Saved with the project and kit files; sample.cloud

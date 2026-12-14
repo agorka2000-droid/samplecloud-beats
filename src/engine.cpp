@@ -56,6 +56,8 @@ void Engine::Prepare(double sampleRate, uint32_t maxFrames)
     for (auto& s : m_slots) s.Prepare(sampleRate);
     m_delay.Prepare(sampleRate);
     m_reverb.Prepare(sampleRate);
+    m_delaySend.Prepare(sampleRate);
+    m_reverbSend.Prepare(sampleRate);
     m_comp.Prepare(sampleRate);
     m_volume.coef = float(1.0 - std::exp(-1.0 / (0.02 * sampleRate)));
     m_volume.Init(-1);
@@ -339,7 +341,8 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
         const double rate = RateOf(v);
         // pan (Web Audio StereoPannerNode, equal power) and the bus: the pad's bank, or the master
         float pan = 0;
-        int bus = kBanks;
+        int bus = kMasterBus;
+        float dSend = 0, rSend = 0;
         bool hpOn = false, lpOn = false;
         if (v.pad >= 0 && m_current)
         {
@@ -347,10 +350,17 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
             pan = std::clamp(pp.pan, -1.0f, 1.0f);
             bus = v.pad / kPadsPerBank;
             UpdateFilters(v, pp, false);
+            dSend = std::clamp(pp.delaySend, 0.0f, 1.0f);
+            rSend = std::clamp(pp.reverbSend, 0.0f, 1.0f);
             hpOn = v.hpOn, lpOn = v.lpOn;
         }
         float* outL = m_bus[bus][0].data();
         float* outR = m_bus[bus][1].data();
+        float* dL = m_bus[kDelayBus][0].data();
+        float* dR = m_bus[kDelayBus][1].data();
+        float* rL = m_bus[kReverbBus][0].data();
+        float* rR = m_bus[kReverbBus][1].data();
+        const bool sends = dSend > 0 || rSend > 0;
         const double xm = d1 ? (pan <= 0 ? pan + 1.0 : pan) : (pan + 1.0) / 2.0;
         const float gc = float(std::cos(xm * kPi / 2)), gs = float(std::sin(xm * kPi / 2));
         const long long lf = (long long)v.from, lt = (long long)std::ceil(v.to);
@@ -400,6 +410,7 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
             float s0 = Hermite(d0, n, v.pos, v.loop, lf, lt);
             if (hpOn) s0 = v.hp.Run(s0, 0);
             if (lpOn) s0 = v.lp.Run(s0, 0);
+            float oL, oR;
             if (d1)
             {
                 float s1 = Hermite(d1, n, v.pos, v.loop, lf, lt);
@@ -407,19 +418,29 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
                 if (lpOn) s1 = v.lp.Run(s1, 1);
                 if (pan <= 0)
                 {
-                    outL[i] += (s0 + s1 * gc) * g;
-                    outR[i] += s1 * gs * g;
+                    oL = (s0 + s1 * gc) * g;
+                    oR = s1 * gs * g;
                 }
                 else
                 {
-                    outL[i] += s0 * gc * g;
-                    outR[i] += (s1 + s0 * gs) * g;
+                    oL = s0 * gc * g;
+                    oR = (s1 + s0 * gs) * g;
                 }
             }
             else
             {
-                outL[i] += s0 * gc * g;
-                outR[i] += s0 * gs * g;
+                oL = s0 * gc * g;
+                oR = s0 * gs * g;
+            }
+            outL[i] += oL;
+            outR[i] += oR;
+            if (sends)
+            {
+                // the sends: after the pad's envelope, pan and filter, before its bank's effect
+                dL[i] += oL * dSend;
+                dR[i] += oR * dSend;
+                rL[i] += oL * rSend;
+                rR[i] += oR * rSend;
             }
             v.pos += rate;
         }
@@ -430,8 +451,8 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
 void Engine::EndBlock(float* outL, float* outR, uint32_t frames, const FxSettings& fx, double bpm)
 {
     // each bank through its slot into the master input
-    float* mL = m_bus[kBanks][0].data();
-    float* mR = m_bus[kBanks][1].data();
+    float* mL = m_bus[kMasterBus][0].data();
+    float* mR = m_bus[kMasterBus][1].data();
     for (int b = 0; b < kBanks; ++b)
     {
         float* l = m_bus[b][0].data();
@@ -446,6 +467,29 @@ void Engine::EndBlock(float* outL, float* outR, uint32_t frames, const FxSetting
     m_slots[kMasterSlot].Process(mL, mR, frames, fx.slotType[kMasterSlot], fx.slotKnobs[kMasterSlot]);
     m_delay.Process(mL, mR, frames, fx.delayDivision, fx.delayFeedback, fx.delayTone, fx.delayMix, bpm);
     m_reverb.Process(mL, mR, frames, fx.reverbSize, fx.reverbTone, fx.reverbPreDelay, fx.reverbMix);
+    // the pads' sends: only the effect comes back, added to the master
+    for (int k = 0; k < 2; ++k)
+    {
+        float* sL = m_bus[k == 0 ? kDelayBus : kReverbBus][0].data();
+        float* sR = m_bus[k == 0 ? kDelayBus : kReverbBus][1].data();
+        bool sound = false;
+        for (uint32_t i = 0; i < frames && !sound; ++i) sound = sL[i] != 0 || sR[i] != 0;
+        const uint64_t idle = uint64_t(m_sr * 30);
+        if (sound && m_sendQuiet[k] > idle) // waking up: what was left in it long ago goes
+            k == 0 ? m_delaySend.Reset() : m_reverbSend.Reset();
+        m_sendQuiet[k] = sound ? 0 : std::min(m_sendQuiet[k] + frames, idle * 2);
+        // the tail rings on for a while after the last sound sent; then nothing is worked out
+        if (m_sendQuiet[k] > idle) continue;
+        if (k == 0)
+            m_delaySend.Process(sL, sR, frames, fx.delayDivision, fx.delayFeedback, fx.delayTone, 1.0f, bpm);
+        else
+            m_reverbSend.Process(sL, sR, frames, fx.reverbSize, fx.reverbTone, fx.reverbPreDelay, 1.0f);
+        for (uint32_t i = 0; i < frames; ++i)
+        {
+            mL[i] += sL[i];
+            mR[i] += sR[i];
+        }
+    }
     // the volume before the compressor: the limiter's ceiling holds whatever the volume
     if (m_volume.value < 0) m_volume.Init(fx.volume);
     for (uint32_t i = 0; i < frames; ++i)
@@ -488,6 +532,8 @@ void Engine::ResetFx()
     for (auto& s : m_slots) s.Reset();
     m_delay.Reset();
     m_reverb.Reset();
+    m_delaySend.Reset();
+    m_reverbSend.Reset();
     m_comp.Reset();
 }
 

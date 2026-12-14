@@ -1248,7 +1248,13 @@ void EditorUi::DrawDeck(float x, float y, float w, float h)
         dl->AddRectFilled(ImVec2(bx, my + mh * (1 - t)), ImVec2(bx + PX(3), my + mh), Col(db > -0.5f ? kRedColor : kAccent));
     }
 
-    if (m_view == View::Pads) DrawPads(x + pad, y + headH, w - pad * 2, h - headH - pad);
+    if (m_view == View::Pads)
+    {
+        // the pads, and under them what their DELAY and REVERB sends go to
+        const float stripH = m_fontLabel->FontSize + PX(6) + KnobCellHeight(PX(28));
+        DrawPads(x + pad, y + headH, w - pad * 2, h - headH - pad - stripH - PX(10));
+        DrawSendStrip(x + pad, y + h - pad - stripH, w - pad * 2, stripH);
+    }
 }
 
 void EditorUi::DrawPads(float x, float y, float w, float h)
@@ -1524,9 +1530,11 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
     }
     cy += PX(24) + PX(10);
 
-    // level, pan, tune, velocity
-    const float kd = PX(36);
-    const float kw = iw / 4;
+    // level, pan, tune, velocity, and the sends to the delay and the reverb
+    const float kd = PX(34);
+    const float kw6 = iw / 6;
+    {
+        const float kw = kw6;
     PadKnob("##gain", "LEVEL", ix, cy, kw, kd, p.gainDb, 0, GainToNorm, NormToGain, [](Pad& q, float v) { q.gainDb = v; },
             p.gainDb <= -59.9f ? std::string("-inf") : Fmt("%+.1f dB", p.gainDb));
     PadKnob("##pan", "PAN", ix + kw, cy, kw, kd, p.pan, 0, PanToNorm, NormToPan, [](Pad& q, float v) { q.pan = v; },
@@ -1536,6 +1544,12 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
             p.tune == std::round(p.tune) ? Fmt("%+.0f st", p.tune) : Fmt("%+.1f st", p.tune), 1.0f / 96.0f);
     PadKnob("##vel", "VELOCITY", ix + kw * 3, cy, kw, kd, p.velocity, 1, Same, Same, [](Pad& q, float v) { q.velocity = v; },
             Fmt("%.0f%%", p.velocity * 100));
+    PadKnob("##dsend", "DELAY", ix + kw * 4, cy, kw, kd, p.delaySend, 0, Same, Same, [](Pad& q, float v) { q.delaySend = std::round(v * 100) / 100; },
+            p.delaySend <= 0 ? std::string("off") : Fmt("%.0f%%", p.delaySend * 100));
+    PadKnob("##rsend", "REVERB", ix + kw * 5, cy, kw, kd, p.reverbSend, 0, Same, Same, [](Pad& q, float v) { q.reverbSend = std::round(v * 100) / 100; },
+            p.reverbSend <= 0 ? std::string("off") : Fmt("%.0f%%", p.reverbSend * 100));
+    }
+    const float kw = iw / 4;
     cy += KnobCellHeight(kd) + PX(8);
 
     // tempo sync
@@ -2960,6 +2974,43 @@ void EditorUi::DrawSlotViz(int slot, FxType type, float x, float y, float w, flo
     dl->PopClipRect();
 }
 
+void EditorUi::DrawSendStrip(float x, float y, float w, float h)
+{
+    // the delay and the reverb the pads' sends go to (the same as on FX: MIX sends the whole kit)
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float gap = PX(16);
+    const float gw = (w - gap) / 2;
+    const float kd = PX(28);
+    const float ky = y + m_fontLabel->FontSize + PX(6);
+    // delay
+    {
+        const float gx = x;
+        Engrave(gx, y, "DELAY");
+        const int div = int(m_plugin.ParamValue(kParamDelayTime) + 0.5);
+        const std::string info = Fmt("%.0f ms", fxmap::DelayBeats(div) * 60000.0 / m_plugin.EffectiveBpm());
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(gx + gw - TextWidth(m_fontLabel, info.c_str()), y), Col(kDimColor), info.c_str());
+        const float kw = gw / 4;
+        ParamKnob(kParamDelayTime, "TIME", gx, ky, kw, kd, fxmap::DelayDivisionName(div));
+        ParamKnob(kParamDelayFeedback, "FEEDBACK", gx + kw, ky, kw, kd, ParamText(kParamDelayFeedback, m_plugin.ParamValue(kParamDelayFeedback)));
+        ParamKnob(kParamDelayTone, "TONE", gx + kw * 2, ky, kw, kd, ParamText(kParamDelayTone, m_plugin.ParamValue(kParamDelayTone)));
+        ParamKnob(kParamDelayMix, "MIX", gx + kw * 3, ky, kw, kd, ParamText(kParamDelayMix, m_plugin.ParamValue(kParamDelayMix)));
+    }
+    dl->AddLine(ImVec2(x + gw + gap * 0.5f, y + PX(2)), ImVec2(x + gw + gap * 0.5f, y + h - PX(4)), Col(0xffffff, 0.06f), PX(1));
+    // reverb
+    {
+        const float gx = x + gw + gap;
+        Engrave(gx, y, "REVERB");
+        const float size = float(m_plugin.ParamValue(kParamReverbSize));
+        const std::string info = Fmt("%.1f s", (300.0f + 3500.0f * size * size) / 1000.0f);
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(gx + gw - TextWidth(m_fontLabel, info.c_str()), y), Col(kDimColor), info.c_str());
+        const float kw = gw / 4;
+        ParamKnob(kParamReverbSize, "SIZE", gx, ky, kw, kd, ParamText(kParamReverbSize, m_plugin.ParamValue(kParamReverbSize)));
+        ParamKnob(kParamReverbTone, "TONE", gx + kw, ky, kw, kd, ParamText(kParamReverbTone, m_plugin.ParamValue(kParamReverbTone)));
+        ParamKnob(kParamReverbPreDelay, "PRE-DELAY", gx + kw * 2, ky, kw, kd, ParamText(kParamReverbPreDelay, m_plugin.ParamValue(kParamReverbPreDelay)));
+        ParamKnob(kParamReverbMix, "MIX", gx + kw * 3, ky, kw, kd, ParamText(kParamReverbMix, m_plugin.ParamValue(kParamReverbMix)));
+    }
+}
+
 void EditorUi::DrawDelayCard(float x, float y, float w, float h)
 {
     Chassis(x, y, w, h);
@@ -3214,6 +3265,8 @@ void EditorUi::DrawHelp()
           "Tune moves in semitones, with Shift in tenths of one.");
     Point("Tempo sync: loops follow the host's tempo (Host) or the kit's own. Pitch speeds the loop up like a record; "
                       "Slice and Stretch keep its pitch.");
+    Point("Delay and reverb: each pad sends to them with its DELAY and REVERB knobs; under the pads (and on FX) they are set up, "
+          "and their MIX sends the whole kit as well.");
     Point("FX: one effect per bank and one on the master, then delay, reverb and the compressor / limiter. "
                       "Every knob is a host parameter you can automate.");
     Point("Kits: Save keeps the kit on sample.cloud when you are signed in (Private, Unlisted or Public), "

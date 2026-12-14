@@ -131,6 +131,8 @@ json KitToJson(const KitData& kit, bool forServer)
             o["hp_q"] = Round(std::clamp(p.hpQ, kFilterMinQ, kFilterMaxQ), 0.001);
             o["lp_hz"] = Round(std::clamp(p.lpHz, kFilterMinHz, kFilterMaxHz), 0.1);
             o["lp_q"] = Round(std::clamp(p.lpQ, kFilterMinQ, kFilterMaxQ), 0.001);
+            o["delay_send"] = Round(std::clamp(p.delaySend, 0.0f, 1.0f), 0.001);
+            o["reverb_send"] = Round(std::clamp(p.reverbSend, 0.0f, 1.0f), 0.001);
             pads.push_back(std::move(o));
         }
         banks.push_back({{"pads", std::move(pads)}});
@@ -182,6 +184,8 @@ KitData KitFromJson(const json& j)
             p.hpQ = Num(o, "hp_q", kFilterFlatQ, kFilterMinQ, kFilterMaxQ);
             p.lpHz = Num(o, "lp_hz", kFilterMaxHz, kFilterMinHz, kFilterMaxHz);
             p.lpQ = Num(o, "lp_q", kFilterFlatQ, kFilterMinQ, kFilterMaxQ);
+            p.delaySend = Num(o, "delay_send", 0, 0, 1);
+            p.reverbSend = Num(o, "reverb_send", 0, 0, 1);
         }
     }
     return k;

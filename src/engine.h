@@ -181,11 +181,17 @@ private:
     std::array<Voice, kVoices> m_voices;
     uint64_t m_serial = 0;
 
-    std::vector<float> m_bus[kBanks + 1][2]; ///< banks A-D, then the master input (audition)
+    /// banks A-D, the master input (audition), then the pads' sends to the delay and the reverb
+    static constexpr int kMasterBus = kBanks, kDelayBus = kBanks + 1, kReverbBus = kBanks + 2;
+    std::vector<float> m_bus[kBanks + 3][2];
 
     std::array<FxSlot, kSlots> m_slots;
     Delay m_delay;
     Reverb m_reverb;
+    // the same two on the pads' sends, only their echoes and tail; idle a while after the sends end
+    Delay m_delaySend;
+    Reverb m_reverbSend;
+    uint64_t m_sendQuiet[2] = {~0ull >> 1, ~0ull >> 1}; ///< frames since a send last had sound
     Compressor m_comp;
     Smoothed m_volume;
 

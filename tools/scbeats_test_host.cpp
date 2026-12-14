@@ -447,13 +447,14 @@ int main(int argc, char** argv)
                ",\"kit\":{\"version\":1,\"volume\":0.8,\"bpm\":120,\"banks\":[{\"pads\":[" + Pad(k, 36, "off") + "," + Pad(lp, 37, "stretch") + "," +
                Pad(lp, 38, "slice") + "," + Pad(lp, 39, "off") + "," + Pad(lp, 40, "pitch") + "," +
                Pad(k, 41, "off", ",\"hp_hz\":2000") + "," + Pad(lp, 42, "off", ",\"lp_hz\":300") + "," +
-               Pad(k, 43, "off", ",\"lp_hz\":150,\"lp_q\":4") +
+               Pad(k, 43, "off", ",\"lp_hz\":150,\"lp_q\":4") + "," + Pad(k, 44, "off", ",\"reverb_send\":1") + "," +
+               Pad(k, 45, "off", ",\"delay_send\":1") +
                "]}]},\"sounds\":{\"file:" + JsonEscape(lp) + "\":{\"title\":\"loop\",\"sample_type\":\"loop\",\"bpm\":100}}}";
     };
     {
         MemStream s;
         s.data = stateJson(false);
-        Check(state->load(plugin, &s.in), "state with 8 pads loads");
+        Check(state->load(plugin, &s.in), "state with 10 pads loads");
     }
     Check(plugin->activate(plugin, kSampleRate, 1, kBlock), "activate at 48 kHz");
     plugin->start_processing(plugin);
@@ -532,6 +533,18 @@ int main(int argc, char** argv)
               "a high cut at 300 Hz takes the clicks' highs away" + Fmt(" (%.5f", highs(dark)) + Fmt(" of %.5f)", highs(loopDry)));
         const Render res = host.Play({{0, Ev::NoteOn, 43, 1.0}}, 1.5);
         host.Reset();
+        // the sends: the delay's and the reverb's MIX are 0 here, only the pad's send reaches them
+        const Render rev = host.Play({{0, Ev::NoteOn, 44, 1.0}}, 2.0);
+        host.Reset();
+        Check(rev.Energy(0.7, 2.0) > dry.Energy(0.7, 1.5) * 10 + 1e-3 && rev.Peak(0, 0.3) > dry.Peak(0, 0.3) * 0.9,
+              "a pad's reverb send leaves a tail, the pad itself no quieter" + Fmt(" (tail %.4f", rev.Energy(0.7, 2.0)) +
+                  Fmt(" against %.4f;", dry.Energy(0.7, 1.5)) + Fmt(" peak %.2f", rev.Peak(0, 0.3)) + Fmt(" / %.2f)", dry.Peak(0, 0.3)));
+        const Render echo = host.Play({{0, Ev::NoteOn, 45, 1.0}}, 2.0);
+        host.Reset();
+        Check(echo.Energy(0.7, 2.0) > dry.Energy(0.7, 1.5) * 10 + 1e-3, "a pad's delay send echoes it" + Fmt(" (%.4f)", echo.Energy(0.7, 2.0)));
+        const Render plain = host.Play({{0, Ev::NoteOn, 36, 1.0}}, 2.0);
+        host.Reset();
+        Check(plain.Energy(0.7, 2.0) < dry.Energy(0.7, 1.5) * 2 + 1e-4, "a pad without sends has no tail from the others' sends");
         Check(res.Peak(0, 0.5) > dry.Peak(0, 0.5) * 1.2,
               "resonance lifts what is at the cutoff" + Fmt(" (peak %.2f", res.Peak(0, 0.5)) + Fmt(" from %.2f)", dry.Peak(0, 0.5)));
     }
@@ -612,6 +625,7 @@ int main(int argc, char** argv)
         MemStream s;
         Check(state->save(plugin, &s.out), "state saves");
         Check(s.data.find("\"hp_hz\":2000") != std::string::npos && s.data.find("\"lp_q\":4") != std::string::npos, "the pads' filters are saved");
+        Check(s.data.find("\"reverb_send\":1") != std::string::npos && s.data.find("\"delay_send\":1") != std::string::npos, "the pads' sends are saved");
         Check(s.data.find("loop_100bpm.wav") != std::string::npos && s.data.find("\"sync\":\"stretch\"") != std::string::npos,
               "the state holds the pads (" + std::to_string(s.data.size()) + " bytes)");
         MemStream back;

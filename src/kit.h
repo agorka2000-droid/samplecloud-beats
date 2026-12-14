@@ -65,6 +65,9 @@ struct Pad
     float hpQ = kFilterFlatQ;
     float lpHz = kFilterMaxHz;
     float lpQ = kFilterFlatQ;
+    /// How much of the pad goes to the delay and the reverb (sends, 0..1), on top of their MIX.
+    float delaySend = 0;
+    float reverbSend = 0;
 
     bool HpOn() const { return hpHz > kFilterMinHz * 1.01f; }
     bool LpOn() const { return lpHz < kFilterMaxHz * 0.99f; }

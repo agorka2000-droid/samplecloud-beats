@@ -65,6 +65,8 @@ private:
     void DrawEnvelope(float x, float y, float w, float h);
     /// The pad's filters as a curve with two points: across is the cutoff, up the resonance.
     void DrawFilter(float x, float y, float w, float h);
+    /// Under the pads: the delay and reverb their sends go to.
+    void DrawSendStrip(float x, float y, float w, float h);
     void LoadingArc(ImDrawList* dl, float cx, float cy);
     void DrawBrowser(const CloudSession::View& v, float x, float y, float w, float h);
     void DrawAccount(const CloudSession::View& v, float x, float y, float w);
