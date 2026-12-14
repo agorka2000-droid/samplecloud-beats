@@ -208,6 +208,36 @@ Engine::Voice* Engine::FreeVoice()
     return best;
 }
 
+void Biquad::Set(bool highPass, double hz, double q, double sr)
+{
+    const double w0 = 2 * kPi * std::clamp(hz, 10.0, sr * 0.45) / sr;
+    const double c = std::cos(w0), alpha = std::sin(w0) / (2 * std::max(0.1, q));
+    const double a0 = 1 + alpha;
+    const double bb = highPass ? (1 + c) / 2 : (1 - c) / 2;
+    b0 = float(bb / a0);
+    b1 = float((highPass ? -(1 + c) : 1 - c) / a0);
+    b2 = float(bb / a0);
+    a1 = float(-2 * c / a0);
+    a2 = float((1 - alpha) / a0);
+}
+
+void Engine::UpdateFilters(Voice& v, const Pad& p, bool reset)
+{
+    if (reset)
+    {
+        v.hp.Clear();
+        v.lp.Clear();
+    }
+    const bool hpOn = p.HpOn(), lpOn = p.LpOn();
+    if (hpOn && (reset || !v.hpOn || v.hpHz != p.hpHz || v.hpQ != p.hpQ)) v.hp.Set(true, p.hpHz, p.hpQ, m_sr);
+    if (lpOn && (reset || !v.lpOn || v.lpHz != p.lpHz || v.lpQ != p.lpQ)) v.lp.Set(false, p.lpHz, p.lpQ, m_sr);
+    // one switched on while the voice plays starts from silence
+    if (hpOn && !v.hpOn) v.hp.Clear();
+    if (lpOn && !v.lpOn) v.lp.Clear();
+    v.hpOn = hpOn, v.lpOn = lpOn;
+    v.hpHz = p.hpHz, v.hpQ = p.hpQ, v.lpHz = p.lpHz, v.lpQ = p.lpQ;
+}
+
 void Engine::Release(Voice& v, float seconds)
 {
     const float len = std::max(0.005f, seconds);
@@ -263,6 +293,7 @@ void Engine::Trigger(int pad, int velocity)
     // setTargetAtTime, as on the site)
     v->decayCoef = float(1.0 - std::exp(-1.0 / (double(std::max(0.001f, p.decay)) / 4.0 * m_sr)));
     v->serial = ++m_serial;
+    UpdateFilters(*v, p, true);
 }
 
 void Engine::Untrigger(int pad)
@@ -309,10 +340,14 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
         // pan (Web Audio StereoPannerNode, equal power) and the bus: the pad's bank, or the master
         float pan = 0;
         int bus = kBanks;
+        bool hpOn = false, lpOn = false;
         if (v.pad >= 0 && m_current)
         {
-            pan = std::clamp(m_current->pads[size_t(v.pad)].pan, -1.0f, 1.0f);
+            const Pad& pp = m_current->pads[size_t(v.pad)];
+            pan = std::clamp(pp.pan, -1.0f, 1.0f);
             bus = v.pad / kPadsPerBank;
+            UpdateFilters(v, pp, false);
+            hpOn = v.hpOn, lpOn = v.lpOn;
         }
         float* outL = m_bus[bus][0].data();
         float* outR = m_bus[bus][1].data();
@@ -362,10 +397,14 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
                 const float remaining = float((v.to - v.pos) / rate);
                 if (remaining < cutLen) g *= std::max(0.0f, remaining / cutLen);
             }
-            const float s0 = Hermite(d0, n, v.pos, v.loop, lf, lt);
+            float s0 = Hermite(d0, n, v.pos, v.loop, lf, lt);
+            if (hpOn) s0 = v.hp.Run(s0, 0);
+            if (lpOn) s0 = v.lp.Run(s0, 0);
             if (d1)
             {
-                const float s1 = Hermite(d1, n, v.pos, v.loop, lf, lt);
+                float s1 = Hermite(d1, n, v.pos, v.loop, lf, lt);
+                if (hpOn) s1 = v.hp.Run(s1, 1);
+                if (lpOn) s1 = v.lp.Run(s1, 1);
                 if (pan <= 0)
                 {
                     outL[i] += (s0 + s1 * gc) * g;

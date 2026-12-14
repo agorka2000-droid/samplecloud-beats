@@ -44,6 +44,23 @@ struct Program
     uint32_t auditionSerial = 0;
 };
 
+/// A pad filter (an RBJ biquad, transposed direct form II), for up to two channels.
+struct Biquad
+{
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    float z1[2] = {}, z2[2] = {};
+    void Clear() { z1[0] = z1[1] = z2[0] = z2[1] = 0; }
+    float Run(float x, int ch)
+    {
+        const float y = b0 * x + z1[ch];
+        z1[ch] = b1 * x - a1 * y + z2[ch];
+        z2[ch] = b2 * x - a2 * y;
+        return y;
+    }
+    /// 12 dB/octave high- or low-pass at hz with resonance q.
+    void Set(bool highPass, double hz, double q, double sampleRate);
+};
+
 /// Every effect setting, as the parameters hold them (0..1 knobs, indexes).
 struct FxSettings
 {
@@ -124,6 +141,9 @@ private:
         enum class Stage : uint8_t { Attack, Decay, Release } stage = Stage::Attack;
         float env = 0, level = 0, attackStep = 0, decayCoef = 0, sustain = 1, releaseStep = 0;
         uint64_t serial = 0;
+        Biquad hp, lp;
+        bool hpOn = false, lpOn = false;
+        float hpHz = 0, hpQ = 0, lpHz = 0, lpQ = 0; ///< what the coefficients were made for
     };
 
     struct Command
@@ -136,6 +156,8 @@ private:
     void Trigger(int pad, int velocity);
     void Untrigger(int pad);
     void Release(Voice& v, float seconds);
+    /// The voice's filters follow its pad (also while it plays); reset clears their memory.
+    void UpdateFilters(Voice& v, const Pad& p, bool reset);
     Voice* FreeVoice();
     double RateOf(const Voice& v) const;
     bool PushCommand(const Command& c);

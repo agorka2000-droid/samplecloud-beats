@@ -344,9 +344,10 @@ std::string JsonEscape(const std::string& s)
     return o;
 }
 
-std::string Pad(const std::string& file, int note, const char* sync)
+std::string Pad(const std::string& file, int note, const char* sync, const std::string& more = "")
 {
-    return "{\"asset_id\":\"file:" + JsonEscape(file) + "\",\"note\":" + std::to_string(note) + ",\"mode\":\"oneshot\",\"sync\":\"" + sync + "\"}";
+    return "{\"asset_id\":\"file:" + JsonEscape(file) + "\",\"note\":" + std::to_string(note) + ",\"mode\":\"oneshot\",\"sync\":\"" + sync + "\"" +
+           more + "}";
 }
 
 #if defined(_WIN32)
@@ -444,13 +445,15 @@ int main(int argc, char** argv)
     auto stateJson = [&](bool followHost) {
         return std::string("{\"format\":\"SampleCloud Beats\",\"version\":1,\"follow_host_tempo\":") + (followHost ? "true" : "false") +
                ",\"kit\":{\"version\":1,\"volume\":0.8,\"bpm\":120,\"banks\":[{\"pads\":[" + Pad(k, 36, "off") + "," + Pad(lp, 37, "stretch") + "," +
-               Pad(lp, 38, "slice") + "," + Pad(lp, 39, "off") + "," + Pad(lp, 40, "pitch") +
+               Pad(lp, 38, "slice") + "," + Pad(lp, 39, "off") + "," + Pad(lp, 40, "pitch") + "," +
+               Pad(k, 41, "off", ",\"hp_hz\":2000") + "," + Pad(lp, 42, "off", ",\"lp_hz\":300") + "," +
+               Pad(k, 43, "off", ",\"lp_hz\":150,\"lp_q\":4") +
                "]}]},\"sounds\":{\"file:" + JsonEscape(lp) + "\":{\"title\":\"loop\",\"sample_type\":\"loop\",\"bpm\":100}}}";
     };
     {
         MemStream s;
         s.data = stateJson(false);
-        Check(state->load(plugin, &s.in), "state with 5 pads loads");
+        Check(state->load(plugin, &s.in), "state with 8 pads loads");
     }
     Check(plugin->activate(plugin, kSampleRate, 1, kBlock), "activate at 48 kHz");
     plugin->start_processing(plugin);
@@ -504,6 +507,34 @@ int main(int argc, char** argv)
     // --- effects ---
     const Render dry = host.Play({{0, Ev::NoteOn, 36, 1.0}}, 1.5);
     host.Reset();
+
+    // --- the pads' filters ---
+    {
+        auto highs = [](const Render& r) { // energy above about 2 kHz (a one-pole high-pass)
+            const double k = 1.0 / (1.0 + 2 * M_PI * 2000.0 / kSampleRate);
+            double e = 0, y = 0;
+            for (size_t i = 1; i < r.l.size(); ++i)
+            {
+                y = k * (y + r.l[i] - r.l[i - 1]);
+                e += y * y;
+            }
+            return e;
+        };
+        const Render cut = host.Play({{0, Ev::NoteOn, 41, 1.0}}, 1.5);
+        host.Reset();
+        Check(cut.Energy(0, 1.5) < dry.Energy(0, 1.5) * 0.3 && cut.Peak(0, 0.5) > 1e-4,
+              "a low cut at 2 kHz takes the kick's body away" + Fmt(" (energy %.3f", cut.Energy(0, 1.5)) + Fmt(" of %.3f)", dry.Energy(0, 1.5)));
+        const Render loopDry = host.Play({{0, Ev::NoteOn, 39, 1.0}}, 2.5);
+        host.Reset();
+        const Render dark = host.Play({{0, Ev::NoteOn, 42, 1.0}}, 2.5);
+        host.Reset();
+        Check(highs(dark) < highs(loopDry) * 0.05 && dark.Peak(0, 2.4) > 1e-3,
+              "a high cut at 300 Hz takes the clicks' highs away" + Fmt(" (%.5f", highs(dark)) + Fmt(" of %.5f)", highs(loopDry)));
+        const Render res = host.Play({{0, Ev::NoteOn, 43, 1.0}}, 1.5);
+        host.Reset();
+        Check(res.Peak(0, 0.5) > dry.Peak(0, 0.5) * 1.2,
+              "resonance lifts what is at the cutoff" + Fmt(" (peak %.2f", res.Peak(0, 0.5)) + Fmt(" from %.2f)", dry.Peak(0, 0.5)));
+    }
     auto differs = [&](const Render& r) {
         double d = 0, e = 0;
         for (size_t i = 0; i < r.l.size(); ++i)
@@ -580,6 +611,7 @@ int main(int argc, char** argv)
     {
         MemStream s;
         Check(state->save(plugin, &s.out), "state saves");
+        Check(s.data.find("\"hp_hz\":2000") != std::string::npos && s.data.find("\"lp_q\":4") != std::string::npos, "the pads' filters are saved");
         Check(s.data.find("loop_100bpm.wav") != std::string::npos && s.data.find("\"sync\":\"stretch\"") != std::string::npos,
               "the state holds the pads (" + std::to_string(s.data.size()) + " bytes)");
         MemStream back;

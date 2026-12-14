@@ -45,6 +45,10 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   release, start and end markers on the waveform (they move finer than the mouse, with a close-up
   of the marker while it moves; drag the middle to move the whole part), one shot, mono, gate and
   loop modes, eight choke groups.
+- **A filter per pad:** a low cut (high-pass) and a high cut (low-pass), 12 dB/octave, as two
+  points on a curve (FILTER, beside ENVELOPE): left-right sets where a point cuts, up-down its
+  resonance; a double-click switches it off. Saved with the project and kit files; sample.cloud
+  does not keep them in its kits yet.
 - **Loops follow the tempo** of the host, or the kit's own tempo (drag it, scroll it, type it, or
   tap it). Three ways, as on the site: *Pitch* speeds the loop up like a record; *Slice* cuts it
   at its attacks and lays the slices on the new grid; *Stretch* time-stretches it (WSOLA). Slice and

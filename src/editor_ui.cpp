@@ -16,6 +16,7 @@
 #include <cfloat>
 #include <utility>
 #include <cmath>
+#include <complex>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -97,6 +98,26 @@ float NormToPan(float n) { return std::round((n * 2.0f - 1.0f) * 100.0f) / 100.0
 float TuneToNorm(float t) { return (t + 48.0f) / 96.0f; }
 float NormToTune(float n) { return std::round((n * 96.0f - 48.0f) * 10.0f) / 10.0f; }
 float Same(float v) { return v; }
+// filter cutoff: across 20 Hz ... 20 kHz on a log scale; resonance: the peak's height in dB
+float HzToNorm(float hz) { return std::log(std::clamp(hz, kFilterMinHz, kFilterMaxHz) / kFilterMinHz) / std::log(kFilterMaxHz / kFilterMinHz); }
+float NormToHz(float n)
+{
+    const float hz = kFilterMinHz * std::pow(kFilterMaxHz / kFilterMinHz, std::clamp(n, 0.0f, 1.0f));
+    return hz < 100 ? std::round(hz * 10) / 10 : hz < 1000 ? std::round(hz) : std::round(hz / 10) * 10;
+}
+constexpr float kQMinDb = -6.0f, kQMaxDb = 20.0f; // 20 log10 of kFilterMinQ, kFilterMaxQ
+float QToNorm(float q) { return (20 * std::log10(std::clamp(q, kFilterMinQ, kFilterMaxQ)) - kQMinDb) / (kQMaxDb - kQMinDb); }
+float NormToQ(float n)
+{
+    const float q = std::pow(10.0f, (kQMinDb + std::clamp(n, 0.0f, 1.0f) * (kQMaxDb - kQMinDb)) / 20);
+    return std::clamp(std::fabs(q - kFilterFlatQ) < 0.03f ? kFilterFlatQ : std::round(q * 100) / 100, kFilterMinQ, kFilterMaxQ);
+}
+std::string HzText(float hz) { return hz >= 1000 ? Fmt("%.1f kHz", hz / 1000) : Fmt("%.0f Hz", hz); }
+std::string QText(float q)
+{
+    const float db = std::round(20 * std::log10(q / kFilterFlatQ));
+    return db == 0 ? std::string("0 dB") : Fmt("%+.0f dB", db);
+}
 float TimeToNorm(float s) { return std::cbrt(std::clamp(s, 0.0f, 10.0f) / 10.0f); }
 float NormToTime(float n) { return std::round(10.0f * n * n * n * 1000.0f) / 1000.0f; }
 
@@ -126,6 +147,11 @@ EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), 
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "fx") == 0) m_view = View::Fx;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "upload") == 0) m_uploadAsk = true;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "favorites") == 0) m_filters.mine = 2;
+    if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "filter", 6) == 0)
+    {
+        m_showFilter = true;
+        if (view[6] == ':') m_plugin.Select(std::atoi(view + 7));
+    }
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "generate", 8) == 0)
     {
         m_genTab = true;
@@ -1523,13 +1549,44 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
     }
     cy += m_fontSmall->FontSize + PX(10);
 
-    // envelope
-    Engrave(ix, cy, "ENVELOPE");
-    cy += m_fontLabel->FontSize + PX(3);
+    // the envelope or the filter: two headings, the one shown lit
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        float hx = ix;
+        for (int t = 0; t < 2; ++t)
+        {
+            const char* name = t == 0 ? "ENVELOPE" : "FILTER";
+            const float tw = TextWidth(m_fontLabel, name);
+            const bool shown = (t == 1) == m_showFilter;
+            ImGui::SetCursorScreenPos(ImVec2(hx - PX(2), cy - PX(2)));
+            ImGui::PushID(t);
+            if (ImGui::InvisibleButton("##lowergraph", ImVec2(tw + PX(4), m_fontLabel->FontSize + PX(4)))) m_showFilter = t == 1;
+            const bool hov = ImGui::IsItemHovered();
+            ImGui::PopID();
+            dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(hx, cy), Col(shown || hov ? kTextColor : kEngraveColor, shown || !hov ? 1.0f : 0.75f), name);
+            if (shown) dl->AddLine(ImVec2(hx, cy + m_fontLabel->FontSize + PX(1)), ImVec2(hx + tw, cy + m_fontLabel->FontSize + PX(1)), Col(kAccent), PX(1.5f));
+            // the filter at work on this pad: a dot after its heading
+            if (t == 1 && (p.HpOn() || p.LpOn())) dl->AddCircleFilled(ImVec2(hx + tw + PX(6), cy + m_fontLabel->FontSize * 0.5f), PX(2.5f), Col(kAccent));
+            hx += tw + PX(18);
+        }
+    }
+    cy += m_fontLabel->FontSize + PX(5);
     const float envH = std::max(PX(40), y + h - m - cy - KnobCellHeight(PX(32)) - PX(8));
+    const float ed = PX(32);
+    if (m_showFilter)
+    {
+        DrawFilter(ix, cy, iw, envH);
+        cy += envH + PX(8);
+        PadKnob("##hpf", "LOW CUT", ix, cy, kw, ed, p.hpHz, kFilterMinHz, HzToNorm, NormToHz, [](Pad& q, float v) { q.hpHz = v; },
+                p.HpOn() ? HzText(p.hpHz) : "off");
+        PadKnob("##hpq", "RESONANCE", ix + kw, cy, kw, ed, p.hpQ, kFilterFlatQ, QToNorm, NormToQ, [](Pad& q, float v) { q.hpQ = v; }, QText(p.hpQ));
+        PadKnob("##lpf", "HIGH CUT", ix + kw * 2, cy, kw, ed, p.lpHz, kFilterMaxHz, HzToNorm, NormToHz, [](Pad& q, float v) { q.lpHz = v; },
+                p.LpOn() ? HzText(p.lpHz) : "off");
+        PadKnob("##lpq", "RESONANCE", ix + kw * 3, cy, kw, ed, p.lpQ, kFilterFlatQ, QToNorm, NormToQ, [](Pad& q, float v) { q.lpQ = v; }, QText(p.lpQ));
+        return;
+    }
     DrawEnvelope(ix, cy, iw, envH);
     cy += envH + PX(8);
-    const float ed = PX(32);
     PadKnob("##att", "ATTACK", ix, cy, kw, ed, p.attack, 0, TimeToNorm, NormToTime, [](Pad& q, float v) { q.attack = v; }, TimeText(p.attack));
     PadKnob("##dec", "DECAY", ix + kw, cy, kw, ed, p.decay, 0.3f, TimeToNorm, NormToTime, [](Pad& q, float v) { q.decay = v; }, TimeText(p.decay));
     PadKnob("##sus", "SUSTAIN", ix + kw * 2, cy, kw, ed, p.sustain, 1, Same, Same, [](Pad& q, float v) { q.sustain = std::round(v * 100) / 100; },
@@ -1798,6 +1855,123 @@ void EditorUi::DrawEnvelope(float x, float y, float w, float h)
         const char* t = "plays to the end: release after the sound";
         dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + PX(10), y + h - PX(6) - m_fontLabel->FontSize), Col(kDimColor), t);
     }
+}
+
+void EditorUi::DrawFilter(float x, float y, float w, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    Well(x, y, w, h, 6);
+    const int pad = m_plugin.SelectedPad();
+    const Pad& p = m_plugin.Kit().pads[size_t(pad)];
+    const ImVec2 a(x + PX(8), y + PX(6)), b(x + w - PX(8), y + h - PX(6));
+    const float tw = b.x - a.x, th = b.y - a.y;
+    // up: +24 dB ... down: -30 dB
+    constexpr float kTop = 24, kBottom = -30;
+    auto fx = [&](float hz) { return a.x + tw * HzToNorm(hz); };
+    auto fy = [&](float db) { return a.y + th * (kTop - std::clamp(db, kBottom, kTop)) / (kTop - kBottom); };
+    auto hzAt = [&](float px) { return NormToHz((px - a.x) / tw); };
+    // the grid: 100 Hz, 1 kHz, 10 kHz and 0 dB
+    for (float g : {100.0f, 1000.0f, 10000.0f})
+    {
+        dl->AddLine(ImVec2(fx(g), a.y), ImVec2(fx(g), b.y), Col(0xffffff, 0.05f));
+        const char* t = g == 100 ? "100" : g == 1000 ? "1k" : "10k";
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(fx(g) + PX(3), b.y - m_fontLabel->FontSize), Col(kDimColor, 0.6f), t);
+    }
+    dl->AddLine(ImVec2(a.x, fy(0)), ImVec2(b.x, fy(0)), Col(0xffffff, 0.08f));
+
+    // the response, as the engine's filters have it at 48 kHz
+    Biquad hp, lp;
+    const double sr = 48000;
+    hp.Set(true, p.hpHz, p.hpQ, sr);
+    lp.Set(false, p.lpHz, p.lpQ, sr);
+    auto mag = [&](const Biquad& f, double hz) {
+        const double wv = 2 * 3.14159265358979 * hz / sr;
+        const std::complex<double> z1 = std::polar(1.0, -wv), z2 = z1 * z1;
+        return std::abs((double(f.b0) + double(f.b1) * z1 + double(f.b2) * z2) / (1.0 + double(f.a1) * z1 + double(f.a2) * z2));
+    };
+    std::vector<ImVec2> pts;
+    const int n = std::max(32, int(tw / PX(2)));
+    for (int i = 0; i <= n; ++i)
+    {
+        const float px = a.x + tw * float(i) / float(n);
+        const double hz = kFilterMinHz * std::pow(double(kFilterMaxHz / kFilterMinHz), double(i) / n);
+        double g = 1;
+        if (p.HpOn()) g *= mag(hp, hz);
+        if (p.LpOn()) g *= mag(lp, hz);
+        pts.push_back(ImVec2(px, fy(float(20 * std::log10(std::max(g, 1e-6))))));
+    }
+    for (size_t i = 1; i < pts.size(); ++i)
+        dl->AddQuadFilled(ImVec2(pts[i - 1].x, b.y), pts[i - 1], pts[i], ImVec2(pts[i].x, b.y), Col(kAccent, 0.10f));
+    dl->PushClipRect(ImVec2(x, y), ImVec2(x + w, y + h), true);
+    dl->AddPolyline(pts.data(), int(pts.size()), Col(kAccent), 0, PX(1.8f));
+
+    // the two points: where the cutoff is, as high as the resonance
+    const ImVec2 pt[2] = {ImVec2(fx(p.hpHz), fy(20 * std::log10(p.hpQ / kFilterFlatQ))), ImVec2(fx(p.lpHz), fy(20 * std::log10(p.lpQ / kFilterFlatQ)))};
+    ImGui::SetCursorScreenPos(ImVec2(x, y));
+    ImGui::InvisibleButton("##filter", ImVec2(w, h));
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    int near = -1;
+    bool onPoint = false;
+    {
+        float best = PX(18) * PX(18);
+        for (int k = 0; k < 2; ++k)
+        {
+            const float dx = mouse.x - pt[k].x, dy = mouse.y - pt[k].y;
+            if (dx * dx + dy * dy < best) best = dx * dx + dy * dy, near = k;
+        }
+        onPoint = near >= 0;
+        // no point close: the nearer one across
+        if (near < 0) near = std::fabs(mouse.x - pt[0].x) <= std::fabs(mouse.x - pt[1].x) ? 0 : 1;
+    }
+    if (ImGui::IsItemActivated())
+    {
+        // a point taken where it was grabbed; a click away from both moves the nearer one there
+        m_filterDrag = near;
+        m_filterGrab[0] = onPoint ? pt[near].x - mouse.x : 0;
+        m_filterGrab[1] = onPoint ? pt[near].y - mouse.y : 0;
+    }
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+    {
+        // a double-click switches the point's filter off
+        m_plugin.EditPad(pad, [near](Pad& q) {
+            if (near == 0) q.hpHz = kFilterMinHz, q.hpQ = kFilterFlatQ;
+            else q.lpHz = kFilterMaxHz, q.lpQ = kFilterFlatQ;
+        });
+        m_filterDrag = -1;
+    }
+    else if (ImGui::IsItemActive() && m_filterDrag >= 0 &&
+             ((ImGui::IsItemActivated() && !onPoint) || ImGui::GetIO().MouseDelta.x != 0 || ImGui::GetIO().MouseDelta.y != 0))
+    {
+        const float mx = mouse.x + m_filterGrab[0], my = mouse.y + m_filterGrab[1];
+        const float hz = hzAt(std::clamp(mx, a.x, b.x));
+        const float db = kTop - (std::clamp(my, a.y, b.y) - a.y) / th * (kTop - kBottom);
+        const float q = NormToQ(QToNorm(kFilterFlatQ * std::pow(10.0f, std::clamp(db, kQMinDb - 3, kQMaxDb + 3) / 20)));
+        const int k = m_filterDrag;
+        m_plugin.EditPad(pad, [k, hz, q](Pad& f) {
+            if (k == 0) f.hpHz = hz, f.hpQ = q;
+            else f.lpHz = hz, f.lpQ = q;
+        });
+    }
+    if (!ImGui::IsItemActive()) m_filterDrag = -1;
+    const int lit = m_filterDrag >= 0 ? m_filterDrag : ImGui::IsItemHovered() ? near : -1;
+    for (int k = 0; k < 2; ++k)
+    {
+        const bool on = k == 0 ? p.HpOn() : p.LpOn();
+        const float r = PX(k == lit ? 6.0f : 5.0f);
+        dl->AddCircleFilled(pt[k], r, Col(on ? kAccent : kDimColor));
+        dl->AddCircle(pt[k], r, Col(0x000000, 0.6f), 0, PX(1));
+    }
+    dl->PopClipRect();
+    // what the points are set to
+    {
+        const std::string l = p.HpOn() ? "low cut " + HzText(p.hpHz) : "low cut off";
+        const std::string r = p.LpOn() ? "high cut " + HzText(p.lpHz) : "high cut off";
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + PX(8), y + PX(5)), Col(kDimColor), l.c_str());
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + w - PX(8) - TextWidth(m_fontLabel, r.c_str()), y + PX(5)), Col(kDimColor), r.c_str());
+    }
+    if (ImGui::IsItemHovered() && m_filterDrag < 0)
+        ImGui::SetTooltip("Drag a point: left-right sets where it cuts, up-down its resonance.\nThe left point cuts the lows, the right one the highs. "
+                          "Double-click a point to switch it off.");
 }
 
 // =====================================================================================

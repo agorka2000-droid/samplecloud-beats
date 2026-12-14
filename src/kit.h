@@ -39,6 +39,9 @@ enum class SyncMode : uint8_t
     Stretch, ///< time-stretched (WSOLA); pitch kept
 };
 
+constexpr float kFilterMinHz = 20, kFilterMaxHz = 20000;
+constexpr float kFilterFlatQ = 0.7071f, kFilterMinQ = 0.5f, kFilterMaxQ = 10;
+
 struct Pad
 {
     std::string assetId; ///< "ast_..."; empty = no sound. Local files: "file:<utf-8 path>"
@@ -56,7 +59,15 @@ struct Pad
     float start = 0;    ///< fraction of the sound
     float end = 1;
     SyncMode sync = SyncMode::Off;
+    /// The pad's filters, 12 dB/octave: a high-pass (low cut) and a low-pass (high cut), each with
+    /// a resonance (Q; 0.707 is flat). At the ends of the range they are off.
+    float hpHz = kFilterMinHz;
+    float hpQ = kFilterFlatQ;
+    float lpHz = kFilterMaxHz;
+    float lpQ = kFilterFlatQ;
 
+    bool HpOn() const { return hpHz > kFilterMinHz * 1.01f; }
+    bool LpOn() const { return lpHz < kFilterMaxHz * 0.99f; }
     bool HasSound() const { return !assetId.empty(); }
     bool IsLocalFile() const { return assetId.rfind("file:", 0) == 0; }
     /// One shots and mono play to the end; note off doesn't stop them.

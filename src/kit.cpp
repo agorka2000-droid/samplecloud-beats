@@ -127,6 +127,10 @@ json KitToJson(const KitData& kit, bool forServer)
             o["start"] = Round(std::clamp(p.start, 0.0f, 1.0f), 0.00001);
             o["end"] = Round(std::clamp(p.end, 0.0f, 1.0f), 0.00001);
             o["sync"] = SyncKey(p.sync);
+            o["hp_hz"] = Round(std::clamp(p.hpHz, kFilterMinHz, kFilterMaxHz), 0.1);
+            o["hp_q"] = Round(std::clamp(p.hpQ, kFilterMinQ, kFilterMaxQ), 0.001);
+            o["lp_hz"] = Round(std::clamp(p.lpHz, kFilterMinHz, kFilterMaxHz), 0.1);
+            o["lp_q"] = Round(std::clamp(p.lpQ, kFilterMinQ, kFilterMaxQ), 0.001);
             pads.push_back(std::move(o));
         }
         banks.push_back({{"pads", std::move(pads)}});
@@ -174,6 +178,10 @@ KitData KitFromJson(const json& j)
             p.start = Num(o, "start", 0, 0, 1);
             p.end = Num(o, "end", 1, 0, 1);
             p.sync = SyncFrom(Str(o, "sync"));
+            p.hpHz = Num(o, "hp_hz", kFilterMinHz, kFilterMinHz, kFilterMaxHz);
+            p.hpQ = Num(o, "hp_q", kFilterFlatQ, kFilterMinQ, kFilterMaxQ);
+            p.lpHz = Num(o, "lp_hz", kFilterMaxHz, kFilterMinHz, kFilterMaxHz);
+            p.lpQ = Num(o, "lp_q", kFilterFlatQ, kFilterMinQ, kFilterMaxQ);
         }
     }
     return k;
