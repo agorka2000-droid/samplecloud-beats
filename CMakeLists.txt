@@ -16,7 +16,7 @@
 cmake_minimum_required(VERSION 3.21)
 # std::filesystem needs macOS 10.15.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(SampleCloudBeats VERSION 0.3.9 LANGUAGES C CXX)
+project(SampleCloudBeats VERSION 0.3.10 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -155,7 +155,15 @@ make_clapfirst_plugins(
     STANDALONE_CONFIGURATIONS standalone "${SCBEATS_NAME}" "${SCBEATS_ID}"
     STANDALONE_WINDOW_SIZE "${SCBEATS_DEFAULT_SIZE}"
     STANDALONE_BACKGROUND_COLOR "#0D1015"
+    # the app's icon (drawn by tools/make_icon.py)
+    STANDALONE_WINDOWS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/beats.ico"
+    STANDALONE_MACOS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/beats.icns"
 )
+if(APPLE AND TARGET SampleCloudBeats_standalone)
+    # clap-wrapper copies the icon in as Resources/Icon.icns but leaves CFBundleIconFile empty
+    add_custom_command(TARGET SampleCloudBeats_standalone POST_BUILD
+        COMMAND plutil -replace CFBundleIconFile -string Icon "$<TARGET_FILE_DIR:SampleCloudBeats_standalone>/../Info.plist")
+endif()
 foreach(t SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_auv2 SampleCloudBeats_standalone SampleCloudBeats_all)
     if(TARGET ${t})
         set_target_properties(${t} PROPERTIES FOLDER plugin)

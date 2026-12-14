@@ -39,6 +39,7 @@ OutputBaseFilename=SampleCloud-Beats-{#AppVersion}-windows-x64-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile={#SourcePath}..\..\resources\icon\beats.ico
 ; For everyone (C:\Program Files\Common Files, needs admin rights), or for the current user only
 ; (%LOCALAPPDATA%\Programs\Common\CLAP and VST3, which hosts also scan): {autocf64} follows the choice.
 PrivilegesRequired=admin
