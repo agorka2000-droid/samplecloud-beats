@@ -824,6 +824,7 @@ void BeatsPlugin::OnMainThread()
                             si.sizeBytes = s->sizeBytes;
                             si.audioUrl = s->audioUrl;
                             si.previewUrl = s->previewUrl;
+                            si.instrumentPaths = s->instrumentPaths;
                         }
                         else
                         {

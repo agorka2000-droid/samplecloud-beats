@@ -489,6 +489,7 @@ SoundInfo EditorUi::InfoFrom(const samplecloud::Asset& a) const
     s.sizeBytes = a.downloadSizeBytes;
     s.previewUrl = a.previewMp3Url;
     s.audioUrl = a.webAudioUrl; // the full sound, also without signing in
+    s.instrumentPaths = a.instruments; // paths: drums/kick
     return s;
 }
 
@@ -1103,6 +1104,14 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
     const float playhead = engine.Playhead(pad);
     const bool selected = index == m_plugin.SelectedIndex();
     const bool local = p.IsLocalFile();
+    // the colour of what it plays (kick red, hats blue, ...), as on the site; 0: none known
+    uint32_t typeColor = 0;
+    if (p.HasSound())
+    {
+        static const std::vector<std::string> kNoPaths;
+        const SoundInfo* info = m_plugin.Info(p.assetId);
+        typeColor = PadTypeColor(PadTypeOf(info ? info->instrumentPaths : kNoPaths, SoundTitle(p)));
+    }
 
     // the rubber pad
     ImGui::SetCursorScreenPos(ImVec2(x, y));
@@ -1168,17 +1177,20 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
     const float r = PX(8);
     // shadow, body, highlight
     dl->AddRectFilled(a + ImVec2(0, PX(2)), b + ImVec2(0, PX(3)), Col(0x000000, 0.45f), r);
-    if (p.HasSound())
+    if (p.HasSound() && typeColor)
+        GradRect(dl, a, b, Mix(kPadLoadedTop, typeColor, 0.24f), Mix(kPadLoadedBottom, typeColor, 0.10f), r);
+    else if (p.HasSound())
         GradRect(dl, a, b, local ? Mix(kPadLoadedTop, 0x4a3e5c, 0.6f) : kPadLoadedTop, local ? Mix(kPadLoadedBottom, 0x352d42, 0.6f) : kPadLoadedBottom, r);
     else
         GradRect(dl, a, b, kPadTop, kPadBottom, r);
     if (hovered) dl->AddRectFilled(a, b, Col(0xffffff, 0.035f), r);
     if (flash > 0)
     {
-        // the hit: light blue from the middle
+        // the hit: light from the middle, in the pad's colour (light blue without one)
         const ImVec2 c = (a + b) * 0.5f;
-        dl->AddRectFilled(a, b, Col(kAccent, 0.18f * flash), r);
-        for (int k = 4; k >= 1; --k) dl->AddCircleFilled(c, size * 0.14f * float(k), Col(0xbfe3ff, 0.09f * flash), 32);
+        dl->AddRectFilled(a, b, Col(typeColor ? typeColor : kAccent, (typeColor ? 0.3f : 0.18f) * flash), r);
+        const uint32_t glow = typeColor ? Mix(typeColor, 0xffffff, 0.25f) : 0xbfe3ff;
+        for (int k = 4; k >= 1; --k) dl->AddCircleFilled(c, size * 0.14f * float(k), Col(glow, 0.09f * flash), 32);
     }
     dl->AddRect(a, b, selected ? Col(kAccent, 0.95f) : Col(0x000000, 0.75f), r, 0, selected ? PX(2) : 1.0f);
     dl->AddLine(ImVec2(x + r, y + 1.5f), ImVec2(x + size - r, y + 1.5f), Col(0xffffff, 0.08f));
@@ -1186,7 +1198,7 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
     // LED, number, key
     const bool playing = playhead >= 0;
     const ImVec2 led(x + size - PX(11), y + PX(11));
-    const uint32_t ledColor = local ? kLocalColor : kAccent;
+    const uint32_t ledColor = typeColor ? typeColor : local ? kLocalColor : kAccent;
     if (playing || flash > 0)
     {
         dl->AddCircleFilled(led, PX(6), Col(ledColor, 0.25f));

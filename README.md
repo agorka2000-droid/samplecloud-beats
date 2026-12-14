@@ -37,6 +37,8 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
 - **64 pads in 4 banks** (A to D), played with the mouse (higher on a pad is louder), the computer
   keyboard (Z X C V / A S D F / Q W E R / 1 2 3 4) or MIDI notes. Bank A starts at note 36 (C2 in the
   plugin, C1 in some DAWs), the General MIDI kick; every pad's note can be set or learned from a MIDI keyboard.
+  Each pad takes the colour of what it plays, as on the site: kick red, snare yellow, clap pink,
+  hats blue, cymbals green, other percussion orange, bass violet, chords teal, melody lime.
 - **Per pad, like the site:** level, pan, tune, velocity sensitivity, attack / decay / sustain /
   release, start and end markers on the waveform, one shot, mono, gate and loop modes, eight choke
   groups.

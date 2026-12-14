@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace scbeats
 {
@@ -102,6 +103,7 @@ struct SoundInfo
     int64_t sizeBytes = 0;
     std::string audioUrl;   ///< the site's web copy (FLAC), when known
     std::string previewUrl; ///< MP3 preview
+    std::vector<std::string> instrumentPaths; ///< "drums/kick": what it plays, the pad's colour
     /// Why it can't be played: "", "sign_in", "unreleased", "removed", "missing" (local file gone).
     std::string unavailable;
 };
@@ -119,5 +121,27 @@ struct KitMeta
 };
 
 std::string NoteName(int note);
+
+/// What a pad plays, for its colour, as on the site's pads (apps/web/src/scripts/pad-colors.ts in
+/// the SampleCloud repository): drums in the colours of Native Instruments' kits, one per role for the rest.
+enum class PadType
+{
+    None,
+    Kick,
+    Snare,
+    Clap,
+    Hat,
+    Cymbal,
+    Perc,
+    Bass,
+    Chords,
+    Melody,
+    Vocals,
+    Fx
+};
+/// From the sound's instrument paths, else from words in its title (a file from the computer).
+PadType PadTypeOf(const std::vector<std::string>& instrumentPaths, const std::string& title);
+uint32_t PadTypeColor(PadType t); ///< 0xRRGGBB; 0 for None
+const char* PadTypeName(PadType t);
 
 } // namespace scbeats

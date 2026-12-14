@@ -1,6 +1,7 @@
 #include "kit.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 namespace scbeats
@@ -198,6 +199,7 @@ json SoundToJson(const SoundInfo& s)
     if (s.sizeBytes > 0) j["size_bytes"] = s.sizeBytes;
     if (!s.audioUrl.empty()) j["audio"] = s.audioUrl;
     if (!s.previewUrl.empty()) j["preview"] = s.previewUrl;
+    if (!s.instrumentPaths.empty()) j["instrument_paths"] = s.instrumentPaths;
     if (!s.unavailable.empty()) j["unavailable"] = s.unavailable;
     return j;
 }
@@ -216,6 +218,9 @@ SoundInfo SoundFromJson(const json& j)
     if (auto it = j.find("size_bytes"); it != j.end() && it->is_number()) s.sizeBytes = it->get<int64_t>();
     s.audioUrl = Str(j, "audio");
     s.previewUrl = Str(j, "preview");
+    if (auto it = j.find("instrument_paths"); it != j.end() && it->is_array())
+        for (const auto& p : *it)
+            if (p.is_string()) s.instrumentPaths.push_back(p.get<std::string>());
     s.unavailable = Str(j, "unavailable");
     return s;
 }
@@ -225,6 +230,90 @@ std::string NoteName(int note)
     static const char* names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     note = std::clamp(note, 0, 127);
     return std::string(names[note % 12]) + std::to_string(note / 12 - 1);
+}
+
+// --- pad colours --------------------------------------------------------------------------------
+
+PadType PadTypeOf(const std::vector<std::string>& instrumentPaths, const std::string& title)
+{
+    // instrument tag prefixes, most specific first
+    static const std::pair<const char*, PadType> kByTag[] = {
+        {"drums/kick", PadType::Kick},       {"drums/snare", PadType::Snare},   {"drums/clap", PadType::Clap},
+        {"drums/hihat", PadType::Hat},       {"drums/cymbal", PadType::Cymbal}, {"drums/tom", PadType::Perc},
+        {"drums/percussion", PadType::Perc}, {"drums", PadType::Perc},          {"bass", PadType::Bass},
+        {"strings/double-bass", PadType::Bass}, {"synth/bass", PadType::Bass},  {"mallets", PadType::Melody},
+        {"synth/lead", PadType::Melody},     {"synth/pluck", PadType::Melody},  {"synth/sequence", PadType::Melody},
+        {"woodwinds", PadType::Melody},      {"brass", PadType::Melody},        {"synth/brass", PadType::Melody},
+        {"keys", PadType::Chords},           {"guitar", PadType::Chords},       {"strings", PadType::Chords},
+        {"synth", PadType::Chords},          {"vocals", PadType::Vocals},       {"fx", PadType::Fx},
+    };
+    for (const auto& [prefix, type] : kByTag)
+    {
+        const std::string pre(prefix);
+        for (const auto& p : instrumentPaths)
+            if (p == pre || (p.size() > pre.size() && p.compare(0, pre.size(), pre) == 0 && p[pre.size()] == '/')) return type;
+    }
+
+    // title words, checked in order: "808 kick" is a kick, "kick and bass loop" too
+    std::vector<std::string> words;
+    std::string w;
+    for (const char c : title + " ")
+    {
+        if (std::isalnum(static_cast<unsigned char>(c))) w += char(std::tolower(static_cast<unsigned char>(c)));
+        else if (!w.empty())
+        {
+            words.push_back(w);
+            w.clear();
+        }
+    }
+    // "hi-hat", "hi hats": one word
+    for (size_t i = 0; i + 1 < words.size(); ++i)
+        if (words[i] == "hi" && (words[i + 1] == "hat" || words[i + 1] == "hats")) words[i] = "hihat";
+    static const std::pair<std::vector<const char*>, PadType> kByWord[] = {
+        {{"kick", "bd", "bassdrum"}, PadType::Kick},
+        {{"snare", "sd", "rim", "rimshot", "sidestick"}, PadType::Snare},
+        {{"clap", "claps", "snap"}, PadType::Clap},
+        {{"hihat", "hihats", "hh", "hat", "hats"}, PadType::Hat},
+        {{"crash", "ride", "cymbal", "splash", "china"}, PadType::Cymbal},
+        {{"tom", "toms", "perc", "percussion", "shaker", "conga", "bongo", "tamb", "tambourine", "cowbell", "clave", "drum", "drums",
+          "break", "beat"},
+         PadType::Perc},
+        {{"bass", "808", "sub"}, PadType::Bass},
+        {{"vox", "vocal", "vocals", "voice", "choir"}, PadType::Vocals},
+        {{"fx", "riser", "whoosh", "impact", "sweep", "noise"}, PadType::Fx},
+        {{"melody", "lead", "kalimba", "vibraphone", "vibes", "marimba", "bell", "bells", "flute", "pluck", "arp"}, PadType::Melody},
+        {{"chord", "chords", "piano", "keys", "rhodes", "organ", "guitar", "ukulele", "strum", "strings", "pad"}, PadType::Chords},
+    };
+    for (const auto& [list, type] : kByWord)
+        for (const char* k : list)
+            if (std::find(words.begin(), words.end(), k) != words.end()) return type;
+    return PadType::None;
+}
+
+uint32_t PadTypeColor(PadType t)
+{
+    switch (t)
+    {
+    case PadType::Kick: return 0xff5d5d;
+    case PadType::Snare: return 0xffd24d;
+    case PadType::Clap: return 0xff70c3;
+    case PadType::Hat: return 0x4da6ff;
+    case PadType::Cymbal: return 0x4fd38c;
+    case PadType::Perc: return 0xff9740;
+    case PadType::Bass: return 0x9d7dff;
+    case PadType::Chords: return 0x36d3d3;
+    case PadType::Melody: return 0xc4e85b;
+    case PadType::Vocals: return 0xf2a6ff;
+    case PadType::Fx: return 0xa3acb6;
+    case PadType::None: break;
+    }
+    return 0;
+}
+
+const char* PadTypeName(PadType t)
+{
+    static const char* names[] = {"", "Kick", "Snare", "Clap", "Hi-hat", "Cymbal", "Percussion", "Bass", "Chords", "Melody", "Vocals", "FX"};
+    return names[int(t)];
 }
 
 } // namespace scbeats
