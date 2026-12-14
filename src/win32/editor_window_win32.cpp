@@ -102,6 +102,7 @@ public:
             m_ui->SetupFontsAndStyle(m_scale);
         }
         DragAcceptFiles(m_hwnd, TRUE);
+        ReportDpi(); // hosts that give no scale: the monitor's
         SetTimer(m_hwnd, kFrameTimer, kFrameIntervalMs, nullptr);
         HookKeys(true);
         return true;
@@ -410,6 +411,22 @@ private:
         return CallNextHookEx(nullptr, code, wParam, lParam);
     }
 
+    /// The window's DPI as a scale (1 at 96 DPI) to the plugin; it is used when the host sets none.
+    void ReportDpi()
+    {
+        using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+        static const auto getDpi =
+            reinterpret_cast<GetDpiForWindowFn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow")));
+        UINT dpi = getDpi ? getDpi(m_hwnd) : 0;
+        if (!dpi)
+            if (HDC dc = GetDC(m_hwnd))
+            {
+                dpi = UINT(GetDeviceCaps(dc, LOGPIXELSX));
+                ReleaseDC(m_hwnd, dc);
+            }
+        if (dpi) m_plugin.OnSystemScale(double(dpi) / 96.0);
+    }
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     {
         if (msg == WM_NCCREATE)
@@ -433,6 +450,9 @@ private:
             return 0;
         case WM_SIZE: self->Resize(LOWORD(lParam), HIWORD(lParam)); return 0;
         case WM_ERASEBKGND: return 1;
+        case 0x02E3: // WM_DPICHANGED_AFTERPARENT: the host's window moved to another monitor
+            self->ReportDpi();
+            return 0;
         case WM_GETDLGCODE: return DLGC_WANTALLKEYS | DLGC_WANTCHARS; // keep keys away from host dialogs
         case WM_MOUSEACTIVATE:
         case WM_LBUTTONDOWN:

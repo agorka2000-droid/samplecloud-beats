@@ -118,7 +118,14 @@ public:
     void ChangeParamFromUi(clap_id id, double value);
     FxSettings CurrentFx() const;
 
-    double GuiScale() const { return m_guiScale; }
+    /// The editor's scale: the host's (or, if it gives none, the window's DPI on Windows) times the
+    /// user's interface size. On macOS sizes are points, so only the interface size.
+    double GuiScale() const;
+    /// The user's interface size (1 = 100%), the same for every instance; kept between sessions.
+    double UiZoom() const { return m_uiZoom; }
+    void SetUiZoom(double zoom);
+    /// The editor window found its monitor's scale (Windows: DPI / 96).
+    void OnSystemScale(double scale);
     const clap_host* Host() const { return m_host; }
 
     // for the test host and tools
@@ -183,7 +190,12 @@ private:
     Engine m_engine;
     std::unique_ptr<CloudSession> m_cloud;
     std::unique_ptr<EditorWindow> m_editor;
-    double m_guiScale = 1.0;
+    const clap_host_gui* m_hostGui = nullptr;
+    double m_hostScale = 0;   ///< from the host's set_scale; 0 if it gave none
+    double m_systemScale = 1; ///< the window's monitor (Windows)
+    double m_uiZoom = 1;
+    double m_sizedScale = 0;  ///< the scale m_guiWidth / m_guiHeight were made for
+    void ApplyGuiScale();
     uint32_t m_guiWidth = 0, m_guiHeight = 0;
     bool m_active = false;
     double m_sampleRate = 48000;

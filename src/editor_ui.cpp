@@ -1056,6 +1056,7 @@ void EditorUi::DrawDeck(float x, float y, float w, float h)
     ImGui::SetItemTooltip("Stops every sound.");
     cx += PX(62);
     if (Button("help", "?", cx, by, PX(28), bh)) m_helpOpen = true;
+    ImGui::SetItemTooltip("Help, and the interface size");
 
     // master volume and meter at the right end
     const float knobD = PX(34);
@@ -2824,6 +2825,22 @@ void EditorUi::DrawHelp()
     ImGui::PopFont();
     ImGui::TextDisabled("The pads of sample.cloud/pads as an instrument plugin.");
     ImGui::Spacing();
+    {
+        // the interface size, on top of the screen's scale; the same in every instance
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Interface size:");
+        static const double kZooms[] = {1.0, 1.25, 1.5, 1.75, 2.0};
+        static const char* const kZoomNames[] = {"100%", "125%", "150%", "175%", "200%"};
+        int cur = 0;
+        for (int i = 1; i < 5; ++i)
+            if (std::fabs(kZooms[i] - m_plugin.UiZoom()) < std::fabs(kZooms[cur] - m_plugin.UiZoom())) cur = i;
+        for (int i = 0; i < 5; ++i)
+        {
+            ImGui::SameLine();
+            if (ImGui::RadioButton(kZoomNames[i], cur == i) && cur != i) m_plugin.SetUiZoom(kZooms[i]);
+        }
+        ImGui::Spacing();
+    }
     ImGui::BulletText("Play: click a pad (higher on the pad is louder), the keys Z X C V / A S D F / Q W E R / 1 2 3 4, or MIDI notes. "
                       "Bank A starts at note 36 (C2 here, C1 in some DAWs), the General MIDI kick; a note plays every pad set to it, in any bank.");
     ImGui::BulletText("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "

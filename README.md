@@ -54,6 +54,10 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   quality (the lossless web copy) without signing in. Signed in, sounds come as originals into
   the sample.cloud library on your computer, shared with SampleCloud Player and the command-line
   client; one sign-in serves both plugins.
+- **Sized for your screen:** the editor follows the host's scale, or on Windows the monitor's DPI
+  when the host gives none (and again when the window moves to another monitor). On top of that,
+  *Interface size* in the ? window (100 % to 200 %) makes everything bigger, the same in every
+  instance; the window asks the host to grow with it.
 - **Favorites, likes and dislikes, kept apart as on the site:** the heart saves a sound to your
   favorites (for you alone); the thumbs are your public like or dislike. Signed in, the browser
   shows *All sounds*, *No dislikes* (what you disliked is left out) or only your *Favorites* (the

@@ -5,6 +5,8 @@
 #include "stretch.h"
 
 #include <algorithm>
+#include <fstream>
+#include <filesystem>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +17,44 @@ namespace scbeats
 {
 
 using nlohmann::json;
+
+namespace
+{
+/// The interface size is the user's, for every instance and project: Beats/settings.json beside
+/// the sample.cloud library.
+std::filesystem::path SettingsFile() { return samplecloud::LocalLibrary::DefaultRoot().parent_path() / "Beats" / "settings.json"; }
+
+double g_uiZoom = 0; // read once per process
+
+double LoadUiZoom()
+{
+    if (g_uiZoom > 0) return g_uiZoom;
+    g_uiZoom = 1;
+    std::ifstream in(SettingsFile(), std::ios::binary);
+    if (in)
+    {
+        const json j = json::parse(in, nullptr, false);
+        if (j.is_object() && j.contains("ui_size") && j["ui_size"].is_number()) g_uiZoom = std::clamp(j["ui_size"].get<double>(), 0.75, 2.5);
+    }
+    return g_uiZoom;
+}
+
+void SaveUiZoom(double zoom)
+{
+    g_uiZoom = zoom;
+    std::error_code ec;
+    const auto file = SettingsFile();
+    std::filesystem::create_directories(file.parent_path(), ec);
+    json j = json::object();
+    if (std::ifstream in(file, std::ios::binary); in)
+    {
+        json old = json::parse(in, nullptr, false);
+        if (old.is_object()) j = old;
+    }
+    j["ui_size"] = zoom;
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << j.dump(2);
+}
+} // namespace
 
 namespace
 {
@@ -249,7 +289,9 @@ bool BeatsPlugin::Init()
     {
         m_hostParams = static_cast<const clap_host_params*>(m_host->get_extension(m_host, CLAP_EXT_PARAMS));
         m_hostState = static_cast<const clap_host_state*>(m_host->get_extension(m_host, CLAP_EXT_STATE));
+        m_hostGui = static_cast<const clap_host_gui*>(m_host->get_extension(m_host, CLAP_EXT_GUI));
     }
+    m_uiZoom = LoadUiZoom();
     Rebuild();
     return true;
 }
@@ -1174,10 +1216,51 @@ bool BeatsPlugin::StateLoad(const clap_istream* stream)
 // GUI
 // =====================================================================================
 
-namespace
+
+double BeatsPlugin::GuiScale() const
 {
-double ToPhysical(double scale) { return EditorWindow::UsesPhysicalPixels() ? scale : 1.0; }
-} // namespace
+    const double system = EditorWindow::UsesPhysicalPixels() ? (m_hostScale > 0 ? m_hostScale : m_systemScale) : 1.0;
+    return system * m_uiZoom;
+}
+
+void BeatsPlugin::SetUiZoom(double zoom)
+{
+    zoom = std::clamp(zoom, 0.75, 2.5);
+    if (std::fabs(zoom - m_uiZoom) < 1e-6) return;
+    m_uiZoom = zoom;
+    SaveUiZoom(zoom);
+    ApplyGuiScale();
+}
+
+void BeatsPlugin::OnSystemScale(double scale)
+{
+    if (scale <= 0 || std::fabs(scale - m_systemScale) < 1e-6) return;
+    m_systemScale = scale;
+    if (m_hostScale <= 0) ApplyGuiScale();
+}
+
+/// A new scale: the editor redraws at it and asks the host for a window as much bigger or smaller.
+void BeatsPlugin::ApplyGuiScale()
+{
+    const double k = GuiScale();
+    if (m_editor) m_editor->SetScale(k);
+    if (!m_editor || m_sizedScale <= 0 || std::fabs(k - m_sizedScale) < 1e-6) return;
+    if (!m_guiWidth || !m_guiHeight)
+    {
+        m_sizedScale = k; // no size from the host yet: get_size gives the default at this scale
+        return;
+    }
+    uint32_t w = m_guiWidth, h = m_guiHeight;
+    const double f = k / m_sizedScale;
+    w = uint32_t(std::lround(w * f));
+    h = uint32_t(std::lround(h * f));
+    GuiAdjustSize(&w, &h);
+    m_sizedScale = k;
+    m_guiWidth = w;
+    m_guiHeight = h;
+    if (m_hostGui && m_hostGui->request_resize && m_hostGui->request_resize(m_host, w, h)) return; // the host calls set_size
+    m_editor->SetSize(w, h);
+}
 
 bool BeatsPlugin::GuiCreate(const char* api, bool isFloating)
 {
@@ -1185,7 +1268,8 @@ bool BeatsPlugin::GuiCreate(const char* api, bool isFloating)
     if (m_editor) return true;
     uint32_t w = 0, h = 0;
     GuiGetSize(&w, &h);
-    m_editor = EditorWindow::Create(*this, w, h, m_guiScale);
+    m_sizedScale = GuiScale();
+    m_editor = EditorWindow::Create(*this, w, h, GuiScale());
     return m_editor != nullptr;
 }
 
@@ -1195,14 +1279,14 @@ bool BeatsPlugin::GuiSetScale(double scale)
 {
     if (!EditorWindow::UsesPhysicalPixels()) return false;
     if (scale <= 0.0) return false;
-    m_guiScale = scale;
-    if (m_editor) m_editor->SetScale(scale);
+    m_hostScale = scale;
+    ApplyGuiScale();
     return true;
 }
 
 bool BeatsPlugin::GuiGetSize(uint32_t* width, uint32_t* height)
 {
-    const double k = ToPhysical(m_guiScale);
+    const double k = GuiScale();
     *width = m_guiWidth ? m_guiWidth : uint32_t(EditorWindow::kDefaultWidth * k);
     *height = m_guiHeight ? m_guiHeight : uint32_t(EditorWindow::kDefaultHeight * k);
     return true;
@@ -1210,7 +1294,7 @@ bool BeatsPlugin::GuiGetSize(uint32_t* width, uint32_t* height)
 
 bool BeatsPlugin::GuiAdjustSize(uint32_t* width, uint32_t* height)
 {
-    const double k = ToPhysical(m_guiScale);
+    const double k = GuiScale();
     *width = std::max(*width, uint32_t(EditorWindow::kMinWidth * k));
     *height = std::max(*height, uint32_t(EditorWindow::kMinHeight * k));
     return true;
@@ -1221,6 +1305,7 @@ bool BeatsPlugin::GuiSetSize(uint32_t width, uint32_t height)
     GuiAdjustSize(&width, &height);
     m_guiWidth = width;
     m_guiHeight = height;
+    m_sizedScale = GuiScale();
     if (m_editor) m_editor->SetSize(width, height);
     return true;
 }
