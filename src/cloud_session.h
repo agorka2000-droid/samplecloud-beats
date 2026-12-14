@@ -166,6 +166,26 @@ public:
 
         // listening in the browser
         std::string previewId; ///< the sound whose preview is loading or playing
+
+        // generating sounds (needs the "generate" scope and a confirmed email)
+        std::vector<samplecloud::GenerationModel> genModels; ///< empty until loaded
+        bool genModelsLoading = false;
+        std::string genModelsError;
+        std::vector<samplecloud::Generation> generations; ///< newest first
+        samplecloud::GenerationUsage genUsage;
+        bool genListLoading = false, genListLoaded = false;
+        bool genStarting = false;
+        std::string genError;
+        /// The session was signed in without the "generate" scope: sign in again to generate.
+        bool genNeedsScope = false;
+        std::string genFetchingId; ///< a generation getting onto a pad
+        /// generation id -> the packs it was put in during this session (titles)
+        std::map<std::string, std::vector<std::string>> genPacks;
+
+        // the user's own packs on sample.cloud
+        std::vector<samplecloud::UserPack> myPacks; ///< last changed first
+        bool myPacksLoading = false, myPacksLoaded = false;
+        std::string packsMessage; ///< what the last pack action did, or why it failed
     };
 
     /// Work done in the background, for the main thread.
@@ -177,6 +197,7 @@ public:
             Preview, ///< a preview decoded, to listen to
             Kit,     ///< a kit opened
             KitSaved,
+            Generated, ///< a generation ready for a pad: assetId and info go on pad
         } type;
         std::string assetId;
         AudioPtr audio;
@@ -186,6 +207,8 @@ public:
         /// KitSaved: pads' files uploaded to sample.cloud, "file:<path>" -> the new "ast_..."
         std::map<std::string, std::string> uploaded;
         nlohmann::json kitFile; ///< Kit from a file
+        SoundInfo info;         ///< Generated: what the pad shows
+        int pad = -1;           ///< Generated: where it goes
     };
 
     explicit CloudSession(std::function<void()> requestMainThread);
@@ -235,6 +258,23 @@ public:
     void DeleteKit(const std::string& id, const std::string& path);
     void ClearKitMessage();
 
+    // generating
+    void LoadGenerationModels();
+    void LoadGenerations();
+    /// Queues a generation; when packId is set, the sound goes into that pack of the user's once done.
+    void Generate(const samplecloud::GenerationRequest& request, const std::string& packId = {});
+    void DeleteGeneration(const std::string& id);
+    /// Gets a finished generation onto this computer and posts it for a pad (Result::Generated).
+    void UseGeneration(const std::string& id, int pad);
+    void ClearGenerationError();
+
+    // the user's packs
+    void LoadMyPacks();
+    /// A new pack of the user's; with generationId, that sound goes into it.
+    void CreateMyPack(const std::string& title, const std::string& visibility, const std::string& generationId = {});
+    void AddGenerationToPack(const std::string& packId, const std::string& generationId);
+    static std::string MyPacksUrl();
+
     std::vector<Result> TakeResults();
 
     static std::string SoundPageUrl(const std::string& assetId);
@@ -251,6 +291,11 @@ private:
     void LoadSoundNow(const std::string& assetId, const SoundInfo& info, bool acceptTerms);
     void SetSound(const std::string& id, SoundState state, const std::string& message, bool needsSignIn = false);
     void ScanLocalKits(View& v);
+    void SetGenerationError(View& v, const samplecloud::Error& e);
+    void StartGenerationPolling();
+    void PollGenerations();
+    /// Puts a finished generation into a pack; returns what to tell the user.
+    std::string AddToPackNow(const std::string& packId, const std::string& generationId);
 
     std::shared_ptr<samplecloud::Client> m_client;
     std::function<void()> m_requestMainThread;
@@ -263,10 +308,12 @@ private:
 
     std::atomic<bool> m_cancelSignIn{false};
     std::atomic<bool> m_stopping{false};
+    bool m_polling = false;                       ///< under m_mutex
+    std::map<std::string, std::string> m_genAutoPack; ///< generation id -> pack id, under m_mutex
 
     // Last members: destroyed (stopped and joined) first.
-    LatestJobThread m_accountJobs, m_searchJobs, m_previewJobs, m_kitListJobs;
-    JobQueue m_soundJobs, m_kitJobs;
+    LatestJobThread m_accountJobs, m_searchJobs, m_previewJobs, m_kitListJobs, m_genModelJobs, m_genPollJobs, m_packListJobs;
+    JobQueue m_soundJobs, m_kitJobs, m_genJobs;
 };
 
 } // namespace scbeats

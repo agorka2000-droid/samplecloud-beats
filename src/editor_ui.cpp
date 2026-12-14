@@ -124,6 +124,11 @@ EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), 
     // and SCBEATS_EDITOR_VIEW=upload with the question Save asks about the pads' own files
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "fx") == 0) m_view = View::Fx;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "upload") == 0) m_uploadAsk = true;
+    if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "generate", 8) == 0)
+    {
+        m_genTab = true;
+        if (view[8] == ':') ApplyGenRecipe(std::atoi(view + 9));
+    }
 }
 
 // =====================================================================================
@@ -1145,6 +1150,11 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
             m_plugin.MovePad(*static_cast<const int*>(pl->Data), pad, ImGui::GetIO().KeyCtrl);
             m_plugin.Select(index);
         }
+        if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SCB_GEN"))
+        {
+            m_plugin.Cloud().UseGeneration(std::string(static_cast<const char*>(pl->Data), size_t(pl->DataSize)), pad);
+            m_plugin.Select(index);
+        }
         if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SCB_ASSET"))
         {
             const std::string id(static_cast<const char*>(pl->Data), size_t(pl->DataSize));
@@ -1547,8 +1557,8 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
     const float m = PX(12);
     const float ix = x + m, iw = w - m * 2;
     float cy = y + PX(10);
-    Engrave(ix, cy, "SOUNDS FROM SAMPLE.CLOUD");
-    if (v.total >= 0)
+    Engrave(ix, cy, m_genTab ? "GENERATE WITH SAMPLE.CLOUD" : "SOUNDS FROM SAMPLE.CLOUD");
+    if (v.total >= 0 && !m_genTab)
     {
         const std::string t = std::to_string(v.total) + " found";
         dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(ix + iw - TextWidth(m_fontLabel, t.c_str()), cy), Col(kDimColor), t.c_str());
@@ -1568,10 +1578,23 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
         TextClipped(m_fontSmall, ix + PX(10), cy + ch - PX(22), iw - PX(20), kDimColor, v.accountMessage);
         cy += ch + PX(8);
     }
-    else if (v.account == CloudSession::Account::SignedOut)
+    else if (v.account == CloudSession::Account::SignedOut && !m_genTab)
     {
         TextClipped(m_fontSmall, ix, cy, iw, kDimColor, "Sign in for the full-quality sounds; previews play without.");
         cy += m_fontSmall->FontSize + PX(6);
+    }
+
+    // find sounds, or make new ones
+    {
+        const char* tabs[] = {"Find sounds", "Generate"};
+        const int tab = Segmented("browsetab", tabs, 2, m_genTab ? 1 : 0, ix, cy, iw, PX(26));
+        if (tab >= 0) m_genTab = tab == 1;
+        cy += PX(26) + PX(8);
+    }
+    if (m_genTab)
+    {
+        DrawGenerate(v, ix, cy, iw, y + h - PX(10) - cy);
+        return;
     }
 
     // the terms, before the first download
@@ -1728,6 +1751,486 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
     }
     ImGui::Dummy(ImVec2(1, PX(4)));
     ImGui::EndChild();
+}
+
+// =====================================================================================
+// generating sounds
+// =====================================================================================
+
+namespace
+{
+const char* const kKeyTonics[] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+
+std::string KeyLabel(int key) { return key < 0 ? std::string("Any key") : std::string(kKeyTonics[key % 12]) + (key >= 12 ? " minor" : " major"); }
+
+std::string ReplaceAll(std::string s, const std::string& from, const std::string& to)
+{
+    for (size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + to.size())) s.replace(at, from.size(), to);
+    return s;
+}
+
+/// Starting points for what people put on pads; the prompt stays editable.
+struct GenRecipe
+{
+    const char* name;
+    const char* model;
+    const char* prompt; ///< {note}: the note picked beside it
+    float seconds;      ///< 0: the model's default
+    int bars;           ///< loop models
+    int note;           ///< -1: no note
+    const char* lyrics;
+};
+const GenRecipe kGenRecipes[] = {
+    {"Bass note", "sa3-sfx", "Deep electric bass guitar, one sustained note {note}, clean, dry, no reverb", 2.0f, 0, 36, nullptr},
+    {"808", "sa3-sfx", "808 sub bass hit, note {note}, long smooth decay, clean, no distortion", 2.5f, 0, 36, nullptr},
+    {"Pad", "sa3-sfx", "Warm analog synth pad chord, root note {note}, slow attack, lush, wide stereo, sustained", 6.0f, 0, 48, nullptr},
+    {"Vocal", "ace-vocal", "Soulful female R&B vocal hook, intimate, dry, no instruments", 10.0f, 0, -1, "Hold me close tonight\nOoh, don't let go"},
+    {"Sax lick", "ace-music", "Solo tenor saxophone lick, jazzy, expressive, dry, no accompaniment", 10.0f, 0, -1, nullptr},
+    {"Drum loop", "sa3-loop", "Dusty boom bap drum loop, punchy kick, crisp snare, swung hats", 0.0f, 2, -1, nullptr},
+};
+constexpr int kGenRecipeCount = int(sizeof kGenRecipes / sizeof kGenRecipes[0]);
+
+const samplecloud::GenerationModel* FindModel(const CloudSession::View& v, const std::string& id)
+{
+    for (const auto& m : v.genModels)
+        if (m.id == id) return &m;
+    return v.genModels.empty() || !id.empty() ? nullptr : &v.genModels.front();
+}
+
+std::string GenStatus(const samplecloud::Generation& g)
+{
+    if (g.status == "queued") return g.queuePosition > 0 ? "#" + std::to_string(g.queuePosition) + " in the queue" : "queued";
+    if (g.status == "running")
+    {
+        if (g.typicalMs > 0 && g.elapsedMs >= 0)
+            return "generating " + std::to_string(std::clamp(int(g.elapsedMs * 100 / g.typicalMs), 1, 99)) + "%";
+        return "generating...";
+    }
+    if (g.status == "failed") return g.error.empty() ? "failed" : "failed: " + g.error;
+    if (g.status == "expired") return "expired";
+    return {};
+}
+} // namespace
+
+void EditorUi::ApplyGenRecipe(int recipe)
+{
+    if (recipe < 0 || recipe >= kGenRecipeCount) return;
+    const GenRecipe& r = kGenRecipes[recipe];
+    m_genRecipe = recipe;
+    m_genModel = r.model;
+    std::snprintf(m_genPrompt, sizeof m_genPrompt, "%s", r.prompt);
+    m_genSeconds = r.seconds;
+    if (r.bars > 0) m_genBars = r.bars;
+    if (r.note >= 0) m_genNote = r.note;
+    if (r.lyrics) std::snprintf(m_genLyrics, sizeof m_genLyrics, "%s", r.lyrics);
+}
+
+void EditorUi::PackMenuItems(const CloudSession::View& v, const std::string& generationId)
+{
+    CloudSession& cloud = m_plugin.Cloud();
+    if (v.myPacksLoading && v.myPacks.empty()) ImGui::TextDisabled("Loading your packs...");
+    for (const auto& p : v.myPacks)
+    {
+        if (p.visibility.empty()) continue; // taken down: it cannot change
+        ImGui::PushID(p.id.c_str());
+        const std::string label = p.title + "  (" + std::to_string(p.itemCount) + ", " + p.visibility + ")";
+        if (generationId.empty())
+        {
+            if (ImGui::Selectable(label.c_str(), m_genPack == p.id)) m_genPack = p.id;
+        }
+        else if (ImGui::Selectable(label.c_str()))
+            cloud.AddGenerationToPack(p.id, generationId);
+        ImGui::PopID();
+    }
+    if (!v.myPacks.empty()) ImGui::Separator();
+    if (ImGui::Selectable("New pack..."))
+    {
+        m_newPackOpen = true;
+        m_newPackForGen = generationId;
+        m_newPackTitle[0] = 0;
+    }
+}
+
+void EditorUi::DrawNewPackPopup()
+{
+    if (m_newPackOpen)
+    {
+        ImGui::OpenPopup("New pack##scb");
+        m_newPackOpen = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(PX(340), 0));
+    if (!ImGui::BeginPopupModal("New pack##scb", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::TextUnformatted("A pack of your own sounds on sample.cloud");
+    ImGui::Spacing();
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const bool enter = ImGui::InputTextWithHint("##packtitle", "Title, e.g. Bass notes", m_newPackTitle, sizeof m_newPackTitle,
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::Spacing();
+    ImGui::RadioButton("Private", &m_newPackVisibility, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Unlisted (link)", &m_newPackVisibility, 1);
+    ImGui::SameLine();
+    ImGui::RadioButton("Public", &m_newPackVisibility, 2);
+    ImGui::TextDisabled(m_newPackVisibility == 0   ? "Only you see it."
+                        : m_newPackVisibility == 1 ? "Anyone with the link; needs a confirmed email."
+                                                   : "On your author page too; needs a confirmed email.");
+    ImGui::Spacing();
+    const bool ok = std::strlen(m_newPackTitle) > 0;
+    ImGui::BeginDisabled(!ok);
+    if ((ImGui::Button("Create", ImVec2(PX(100), 0)) || enter) && ok)
+    {
+        static const char* const vis[] = {"private", "unlisted", "public"};
+        m_plugin.Cloud().CreateMyPack(m_newPackTitle, vis[std::clamp(m_newPackVisibility, 0, 2)], m_newPackForGen);
+        if (m_newPackForGen.empty()) m_awaitPackTitle = m_newPackTitle; // new sounds go into it once it is there
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(PX(100), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float w, float h)
+{
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    CloudSession& cloud = m_plugin.Cloud();
+    const bool signedIn = v.account == CloudSession::Account::SignedIn;
+    float cy = y;
+    const float bottom = y + h;
+
+    if (v.genModels.empty() && !v.genModelsLoading && v.genModelsError.empty()) cloud.LoadGenerationModels();
+    if (signedIn && !v.genNeedsScope && !v.genListLoaded && !v.genListLoading) cloud.LoadGenerations();
+    if (signedIn && !v.myPacksLoaded && !v.myPacksLoading) cloud.LoadMyPacks();
+    if (!m_awaitPackTitle.empty())
+        for (const auto& p : v.myPacks)
+            if (p.title == m_awaitPackTitle)
+            {
+                m_genPack = p.id;
+                m_awaitPackTitle.clear();
+                break;
+            }
+
+    // not signed in, or signed in before generating was asked for (development aid: a screenshot of the panel without that)
+    static const bool layoutOnly = std::getenv("SCBEATS_EDITOR_GEN_LAYOUT") != nullptr;
+    if ((!signedIn || v.genNeedsScope) && !layoutOnly)
+    {
+        if (v.account == CloudSession::Account::SigningIn) return; // the code card is above
+        TextClipped(m_fontSmall, x, cy, w, kDimColor,
+                    v.genNeedsScope ? "Sign in again to allow this plugin to generate sounds." : "Generating is free with a sample.cloud account,");
+        cy += m_fontSmall->FontSize + PX(2);
+        TextClipped(m_fontSmall, x, cy, w, kDimColor, v.genNeedsScope ? "Your session stays; it only gets one more permission." : "within a daily limit.");
+        cy += m_fontSmall->FontSize + PX(8);
+        if (Button("gensignin", v.genNeedsScope ? "Sign in again" : "Sign in", x, cy, PX(140), PX(28), true)) cloud.SignIn();
+        return;
+    }
+
+    // starting points
+    const float bw = (w - PX(8)) / 3;
+    for (int i = 0; i < kGenRecipeCount; ++i)
+    {
+        const float bx = x + float(i % 3) * (bw + PX(4)), by = cy + float(i / 3) * (PX(26) + PX(4));
+        ImGui::PushID(i);
+        if (Button("recipe", kGenRecipes[i].name, bx, by, bw, PX(26), m_genRecipe == i)) ApplyGenRecipe(i);
+        ImGui::PopID();
+    }
+    cy += (PX(26) + PX(4)) * 2 + PX(4);
+
+    // the model
+    const samplecloud::GenerationModel* model = FindModel(v, m_genModel);
+    ImGui::PushFont(m_fontSmall);
+    ImGui::SetCursorScreenPos(ImVec2(x, cy));
+    ImGui::SetNextItemWidth(w);
+    const std::string modelLabel = model ? model->label + "  (" + model->name + ")" : v.genModelsLoading ? "Loading models..." : "Pick a model";
+    if (ImGui::BeginCombo("##genmodel", modelLabel.c_str(), ImGuiComboFlags_HeightLarge))
+    {
+        for (const auto& m : v.genModels)
+        {
+            if (m.instrument) continue;
+            if (ImGui::Selectable((m.label + "  (" + m.name + ")").c_str(), model && model->id == m.id))
+            {
+                m_genModel = m.id;
+                m_genSeconds = 0;
+                m_genRecipe = -1;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nLicense: %s. %s", m.description.c_str(), m.licenseName.c_str(), m.licenseNote.c_str());
+        }
+        ImGui::EndCombo();
+    }
+    cy += PX(28) + PX(4);
+    if (!v.genModelsError.empty())
+    {
+        TextClipped(m_fontSmall, x, cy, w, kRedColor, "Models: " + v.genModelsError);
+        cy += m_fontSmall->FontSize + PX(4);
+    }
+
+    // the prompt
+    ImGui::SetCursorScreenPos(ImVec2(x, cy));
+    ImGui::InputTextMultiline("##genprompt", m_genPrompt, sizeof m_genPrompt, ImVec2(w, PX(50)));
+    if (m_genPrompt[0] == 0)
+        dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor),
+                    model && !model->examples.empty() ? ("e.g. " + model->examples.front()).substr(0, 60).c_str() : "Describe the sound, in English");
+    cy += PX(50) + PX(4);
+    if (model && model->lyrics)
+    {
+        ImGui::SetCursorScreenPos(ImVec2(x, cy));
+        ImGui::InputTextMultiline("##genlyrics", m_genLyrics, sizeof m_genLyrics, ImVec2(w, PX(40)));
+        if (m_genLyrics[0] == 0) dl->AddText(m_fontSmall, m_fontSmall->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor), "Lyrics");
+        cy += PX(40) + PX(4);
+    }
+
+    // its settings, on one row
+    {
+        const bool hasNote = std::strstr(m_genPrompt, "{note}") != nullptr;
+        const bool tempo = model && (model->music || model->loop);
+        const int cells = (hasNote ? 1 : 0) + (tempo ? 1 : 0) + (model && model->music ? 1 : 0) + 1;
+        const float cw = (w - PX(4) * float(cells - 1)) / float(cells);
+        float cx = x;
+        if (hasNote)
+        {
+            ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+            ImGui::SetNextItemWidth(cw);
+            if (ImGui::BeginCombo("##gennote", ("Note " + NoteName(m_genNote)).c_str(), ImGuiComboFlags_HeightLarge))
+            {
+                for (int n = 24; n <= 84; ++n)
+                    if (ImGui::Selectable(NoteName(n).c_str(), n == m_genNote)) m_genNote = n;
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("{note} in the prompt becomes this note");
+            cx += cw + PX(4);
+        }
+        if (tempo)
+        {
+            int bpm = m_genBpm > 0 ? m_genBpm : int(std::lround(m_plugin.KitBpm()));
+            ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+            ImGui::SetNextItemWidth(cw);
+            if (ImGui::DragInt("##genbpm", &bpm, 0.2f, 40, 220, "%d BPM", ImGuiSliderFlags_AlwaysClamp)) m_genBpm = bpm;
+            ImGui::SetItemTooltip("The tempo to make it at; it starts at the kit's");
+            cx += cw + PX(4);
+        }
+        if (model && model->music)
+        {
+            ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+            ImGui::SetNextItemWidth(cw);
+            if (ImGui::BeginCombo("##genkey", KeyLabel(m_genKey).c_str(), ImGuiComboFlags_HeightLarge))
+            {
+                for (int k = -1; k < 24; ++k)
+                    if (ImGui::Selectable(KeyLabel(k).c_str(), k == m_genKey)) m_genKey = k;
+                ImGui::EndCombo();
+            }
+            cx += cw + PX(4);
+        }
+        ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+        ImGui::SetNextItemWidth(x + w - cx);
+        if (model && model->loop)
+        {
+            static const int bars[] = {1, 2, 4, 8};
+            if (ImGui::BeginCombo("##genbars", (std::to_string(m_genBars) + (m_genBars == 1 ? " bar" : " bars")).c_str()))
+            {
+                for (int b : bars)
+                    if (ImGui::Selectable((std::to_string(b) + (b == 1 ? " bar" : " bars")).c_str(), b == m_genBars)) m_genBars = b;
+                ImGui::EndCombo();
+            }
+        }
+        else if (model)
+        {
+            float sec = m_genSeconds > 0 ? m_genSeconds : float(model->defaultSeconds);
+            sec = std::clamp(sec, float(model->minSeconds), float(model->maxSeconds));
+            if (ImGui::SliderFloat("##gensec", &sec, float(model->minSeconds), float(model->maxSeconds), "%.1f s")) m_genSeconds = sec;
+        }
+        cy += PX(28) + PX(4);
+    }
+
+    // where new sounds go
+    {
+        const samplecloud::UserPack* pack = nullptr;
+        for (const auto& p : v.myPacks)
+            if (p.id == m_genPack) pack = &p;
+        ImGui::SetCursorScreenPos(ImVec2(x, cy));
+        ImGui::SetNextItemWidth(w - PX(76));
+        const std::string label = pack ? "Into pack: " + pack->title : "Into pack: none";
+        if (ImGui::BeginCombo("##genpack", label.c_str(), ImGuiComboFlags_HeightLarge))
+        {
+            if (ImGui::Selectable("None: keep them in my generations", m_genPack.empty())) m_genPack.clear();
+            PackMenuItems(v, {});
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("New sounds go into this pack of yours on sample.cloud when they are done");
+        ImGui::PopFont();
+        if (Button("mypacks", "My packs", x + w - PX(72), cy, PX(72), PX(28)))
+            platform::OpenUrl(pack ? ("https://sample.cloud/library/packs/" + pack->id).c_str() : CloudSession::MyPacksUrl().c_str());
+        ImGui::PushFont(m_fontSmall);
+        cy += PX(28) + PX(6);
+    }
+    ImGui::PopFont();
+
+    // generate
+    {
+        const char* counts[] = {"x1", "x2", "x3"};
+        const int c = Segmented("gencount", counts, 3, m_genCount - 1, x, cy, PX(96), PX(30));
+        if (c >= 0) m_genCount = c + 1;
+        const std::string prompt = ReplaceAll(m_genPrompt, "{note}", NoteName(m_genNote));
+        const bool lyricsOk = !(model && model->lyrics) || m_genLyrics[0] != 0;
+        const bool room = v.genUsage.maxPending <= 0 || v.genUsage.pending + m_genCount <= v.genUsage.maxPending;
+        const bool can = model && prompt.size() >= 3 && lyricsOk && !v.genStarting && room;
+        if (Button("generate", v.genStarting ? "Starting..." : "Generate", x + PX(102), cy, w - PX(102), PX(30), true, can))
+        {
+            for (int i = 0; i < m_genCount; ++i)
+            {
+                samplecloud::GenerationRequest rq;
+                rq.model = model->id;
+                rq.prompt = prompt.substr(0, 300);
+                if (model->loop)
+                    rq.bars = m_genBars;
+                else
+                    rq.seconds = std::clamp(double(m_genSeconds > 0 ? m_genSeconds : float(model->defaultSeconds)), model->minSeconds, model->maxSeconds);
+                if (model->music || model->loop) rq.bpm = m_genBpm > 0 ? m_genBpm : int(std::lround(std::clamp(m_plugin.KitBpm(), 40.0, 220.0)));
+                if (model->music && m_genKey >= 0)
+                {
+                    rq.keyTonic = kKeyTonics[m_genKey % 12];
+                    rq.keyScale = m_genKey >= 12 ? "minor" : "major";
+                }
+                if (model->lyrics) rq.lyrics = m_genLyrics;
+                cloud.Generate(rq, m_genPack);
+            }
+        }
+        if (!room) ImGui::SetItemTooltip("%d are being made; wait for one to finish", v.genUsage.pending);
+        cy += PX(30) + PX(6);
+    }
+
+    // limits, what happened
+    {
+        std::string info;
+        if (v.genUsage.dailyLimit > 0) info = std::to_string(v.genUsage.usedToday) + " of " + std::to_string(v.genUsage.dailyLimit) + " today";
+        if (v.genUsage.pending > 0) info += (info.empty() ? "" : "  ·  ") + std::to_string(v.genUsage.pending) + " in the works";
+        if (!v.genError.empty())
+            TextClipped(m_fontSmall, x, cy, w, kRedColor, v.genError);
+        else if (!v.packsMessage.empty())
+            TextClipped(m_fontSmall, x, cy, w, 0x6fa7c8, v.packsMessage);
+        else
+            TextClipped(m_fontSmall, x, cy, w, kDimColor, info);
+        cy += m_fontSmall->FontSize + PX(6);
+    }
+
+    // the results
+    const float listH = bottom - cy;
+    if (listH < PX(40)) return;
+    Well(x, cy, w, listH, 6);
+    ImGui::SetCursorScreenPos(ImVec2(x + PX(2), cy + PX(2)));
+    ImGui::BeginChild("##generations", ImVec2(w - PX(4), listH - PX(4)), ImGuiChildFlags_None);
+    ImDrawList* cdl = ImGui::GetWindowDrawList();
+    const float rowH = PX(46);
+    const float rw = ImGui::GetContentRegionAvail().x;
+    const int selPad = m_plugin.SelectedPad();
+    if (v.genListLoading && v.generations.empty()) ImGui::TextDisabled("  Loading your sounds...");
+    else if (v.generations.empty()) ImGui::TextDisabled("  Nothing yet: pick a starting point or describe a sound.");
+    for (const auto& g : v.generations)
+    {
+        if (!g.zones.empty()) continue; // instruments are for SampleCloud Player
+        ImGui::PushID(g.id.c_str());
+        const ImVec2 rp = ImGui::GetCursorScreenPos();
+        const bool done = g.Done() && !g.audioUrl.empty();
+        const bool selected = m_selectedGen == g.id;
+        const bool previewing = v.previewId == g.id;
+        ImGui::InvisibleButton("##row", ImVec2(rw - PX(66), rowH));
+        const bool hovered = ImGui::IsItemHovered();
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+        {
+            m_selectedGen = g.id;
+            if (previewing)
+                m_plugin.StopAudition();
+            else if (done)
+                m_plugin.Audition(g.id, g.audioUrl);
+        }
+        if (done && hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) cloud.UseGeneration(g.id, selPad);
+        if (done && ImGui::BeginDragDropSource())
+        {
+            ImGui::SetDragDropPayload("SCB_GEN", g.id.data(), g.id.size());
+            ImGui::Text("%s", g.prompt.c_str());
+            ImGui::TextDisabled("Drop on a pad");
+            ImGui::EndDragDropSource();
+        }
+        if (ImGui::BeginPopupContextItem("##genmenu"))
+        {
+            if (done && ImGui::Selectable(("Put on pad " + PadName(selPad)).c_str())) cloud.UseGeneration(g.id, selPad);
+            if (done && ImGui::BeginMenu("Add to pack"))
+            {
+                PackMenuItems(v, g.id);
+                ImGui::EndMenu();
+            }
+            if (!g.prompt.empty() && ImGui::Selectable("Use this prompt")) std::snprintf(m_genPrompt, sizeof m_genPrompt, "%s", g.prompt.c_str());
+            ImGui::Separator();
+            if (ImGui::Selectable("Delete")) cloud.DeleteGeneration(g.id);
+            ImGui::EndPopup();
+        }
+        if (done) ImGui::SetItemTooltip("Click to listen, double-click to put it on pad %s, drag it onto a pad; right-click for more.", PadName(selPad).c_str());
+        if (selected || hovered) cdl->AddRectFilled(rp, ImVec2(rp.x + rw, rp.y + rowH), Col(selected ? 0x1f3344 : 0x1d2023), PX(4));
+        // play / stop, or a spinner while it is made
+        const ImVec2 c(rp.x + PX(16), rp.y + rowH * 0.5f);
+        if (g.Pending())
+        {
+            const float t = float(ImGui::GetTime()) * 4.0f;
+            cdl->PathArcTo(c, PX(9), t, t + 4.2f, 20);
+            cdl->PathStroke(Col(kAccent), 0, PX(2));
+        }
+        else
+        {
+            cdl->AddCircle(c, PX(10), Col(previewing ? kAccent : done ? 0x4a5057 : 0x5a3a3a), 24, PX(1.5f));
+            if (previewing)
+                cdl->AddRectFilled(ImVec2(c.x - PX(3.5f), c.y - PX(3.5f)), ImVec2(c.x + PX(3.5f), c.y + PX(3.5f)), Col(kAccent));
+            else if (done)
+                cdl->AddTriangleFilled(ImVec2(c.x - PX(3), c.y - PX(5)), ImVec2(c.x - PX(3), c.y + PX(5)), ImVec2(c.x + PX(5), c.y), Col(0xaab0b7));
+        }
+        const float tx = rp.x + PX(34);
+        const float tmax = rw - PX(34) - PX(70);
+        TextClipped(m_fontRegular, tx, rp.y + PX(5), tmax, done ? kTextColor : 0xa7adb4, g.prompt);
+        std::string sub = g.modelLabel;
+        auto add = [&](const std::string& s) {
+            if (s.empty()) return;
+            if (!sub.empty()) sub += "  ·  ";
+            sub += s;
+        };
+        if (done)
+        {
+            if (g.bars > 0) add(std::to_string(g.bpm) + " BPM, " + std::to_string(g.bars) + (g.bars == 1 ? " bar" : " bars"));
+            add(Duration(g.durationMs));
+            if (const auto it = v.genPacks.find(g.id); it != v.genPacks.end())
+                for (const auto& t : it->second) add("in " + t);
+            if (v.genFetchingId == g.id) add("getting it...");
+        }
+        else
+            add(GenStatus(g));
+        TextClipped(m_fontSmall, tx, rp.y + PX(25), tmax, g.status == "failed" ? kWarnColor : kDimColor, sub);
+        if (done)
+        {
+            // add to a pack
+            ImGui::SetCursorScreenPos(ImVec2(rp.x + rw - PX(64), rp.y + PX(9)));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
+            if (ImGui::Button("+##pack", ImVec2(PX(28), PX(28)))) ImGui::OpenPopup("##addpack");
+            ImGui::PopStyleVar();
+            ImGui::SetItemTooltip("Add it to one of your packs on sample.cloud");
+            if (ImGui::BeginPopup("##addpack"))
+            {
+                PackMenuItems(v, g.id);
+                ImGui::EndPopup();
+            }
+            // to the selected pad
+            ImGui::SetCursorScreenPos(ImVec2(rp.x + rw - PX(32), rp.y + PX(9)));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
+            if (ImGui::Button("##to", ImVec2(PX(28), PX(28)))) cloud.UseGeneration(g.id, selPad);
+            ImGui::PopStyleVar();
+            const ImVec2 bmin = ImGui::GetItemRectMin(), bmax = ImGui::GetItemRectMax();
+            const ImVec2 bc = (bmin + bmax) * 0.5f;
+            cdl->AddLine(ImVec2(bc.x - PX(6), bc.y), ImVec2(bc.x + PX(5), bc.y), Col(kTextColor), PX(1.6f));
+            cdl->AddTriangleFilled(ImVec2(bc.x + PX(1), bc.y - PX(4)), ImVec2(bc.x + PX(1), bc.y + PX(4)), ImVec2(bc.x + PX(6), bc.y), Col(kTextColor));
+            ImGui::SetItemTooltip("Put it on pad %s", PadName(selPad).c_str());
+        }
+        ImGui::SetCursorScreenPos(ImVec2(rp.x, rp.y + rowH + PX(2)));
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(1, PX(4)));
+    ImGui::EndChild();
+    DrawNewPackPopup();
 }
 
 // =====================================================================================

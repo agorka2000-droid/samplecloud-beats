@@ -3,6 +3,8 @@
 #include "plugin_info.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
@@ -312,6 +314,7 @@ void CloudSession::CheckAccount()
             v.account = Account::SignedIn;
             v.userName = me->name.empty() ? me->handle : me->name;
             v.accountMessage.clear();
+            v.genNeedsScope = !me->scopes.empty() && std::find(me->scopes.begin(), me->scopes.end(), "generate") == me->scopes.end();
         }
         else if (me.error().kind == sc::Error::Kind::NotSignedIn)
             v.account = Account::SignedOut;
@@ -333,7 +336,9 @@ void CloudSession::SignIn()
         v.accountMessage.clear();
     });
     m_accountJobs.Post([this] {
-        auto da = m_client->StartDeviceAuthorization();
+        // with "generate"; a server that does not give it to this app gets the plain sign-in
+        auto da = m_client->StartDeviceAuthorization(sc::ClientConfig{}.scopes + " generate");
+        if (!da && da.error().Is("invalid_scope")) da = m_client->StartDeviceAuthorization();
         if (!da)
         {
             Update([&](View& v) {
@@ -358,6 +363,9 @@ void CloudSession::SignIn()
                                        r.error().Is("expired_token") ? "The code expired. Try again." : Friendly(r.error());
             }
             v.kitsLoaded = false; // the user's kits come with the session
+            v.genListLoaded = false;
+            v.myPacksLoaded = false;
+            v.genError.clear();
         });
         if (!r) return;
         CheckAccount();
@@ -530,7 +538,9 @@ void CloudSession::LoadSoundNow(const std::string& assetId, const SoundInfo& inf
     (void)lib.Load();
     // 1. downloaded before
     if (auto f = LibraryFile(lib, assetId)) return (void)decode(*f);
-    // 2. the site's web copy, cached
+    // 2. a generation of the user's, fetched when it went onto a pad
+    if (const fs::path gen = DataFolder() / "cache" / "generated" / (assetId + ".wav"); fs::is_regular_file(gen)) return (void)decode(gen);
+    // 3. the site's web copy, cached
     const fs::path web = DataFolder() / "cache" / "web" / (assetId + ".flac");
     std::error_code ec;
     if (fs::is_regular_file(web, ec)) return (void)decode(web);
@@ -638,6 +648,327 @@ void CloudSession::RequestPreview(const std::string& assetId, const std::string&
         r.assetId = assetId;
         r.audio = std::move(a);
         Post(std::move(r));
+    });
+}
+
+// --- generating ----------------------------------------------------------------------------------
+
+void CloudSession::SetGenerationError(View& v, const sc::Error& e)
+{
+    if (e.kind == sc::Error::Kind::Api && e.status == 403 && e.message.find("scope") != std::string::npos)
+    {
+        v.genNeedsScope = true;
+        v.genError.clear();
+        return;
+    }
+    v.genError = e.Is("email_not_verified") || e.Is("email_unverified") ? "Confirm your email on sample.cloud to generate sounds." : Friendly(e);
+}
+
+void CloudSession::ClearGenerationError()
+{
+    Update([](View& v) { v.genError.clear(); });
+}
+
+void CloudSession::LoadGenerationModels()
+{
+    Update([](View& v) {
+        v.genModelsLoading = true;
+        v.genModelsError.clear();
+    });
+    m_genModelJobs.Post([this] {
+        auto r = m_client->GenerationModels();
+        Update([&](View& v) {
+            v.genModelsLoading = false;
+            if (r)
+                v.genModels = std::move(*r);
+            else
+                v.genModelsError = Friendly(r.error());
+        });
+    });
+}
+
+void CloudSession::LoadGenerations()
+{
+    Update([](View& v) { v.genListLoading = true; });
+    m_genJobs.Post([this] {
+        auto r = m_client->ListGenerations(50);
+        if (!r) HandleSignedOutError(r.error());
+        bool pending = false;
+        Update([&](View& v) {
+            v.genListLoading = false;
+            v.genListLoaded = true;
+            if (!r)
+            {
+                SetGenerationError(v, r.error());
+                return;
+            }
+            v.generations = std::move(r->items);
+            v.genUsage = r->usage;
+            for (const auto& g : v.generations) pending = pending || g.Pending();
+        });
+        if (pending) StartGenerationPolling();
+    });
+}
+
+void CloudSession::Generate(const sc::GenerationRequest& request, const std::string& packId)
+{
+    Update([](View& v) {
+        v.genStarting = true;
+        v.genError.clear();
+    });
+    m_genJobs.Post([this, request, packId] {
+        auto r = m_client->CreateGeneration(request);
+        if (!r) HandleSignedOutError(r.error());
+        Update([&](View& v) {
+            v.genStarting = false;
+            if (!r)
+            {
+                SetGenerationError(v, r.error());
+                return;
+            }
+            v.generations.insert(v.generations.begin(), *r);
+            v.genUsage.usedToday++;
+            v.genUsage.pending++;
+        });
+        if (!r) return;
+        if (!packId.empty())
+        {
+            if (r->Done()) // a quick model may be done already
+            {
+                const std::string msg = AddToPackNow(packId, r->id);
+                Update([&](View& v) { v.packsMessage = msg; });
+            }
+            else
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_genAutoPack[r->id] = packId;
+            }
+        }
+        StartGenerationPolling();
+    });
+}
+
+void CloudSession::DeleteGeneration(const std::string& id)
+{
+    m_genJobs.Post([this, id] {
+        auto r = m_client->DeleteGeneration(id);
+        Update([&](View& v) {
+            if (!r && r.error().status != 404)
+            {
+                SetGenerationError(v, r.error());
+                return;
+            }
+            v.generations.erase(std::remove_if(v.generations.begin(), v.generations.end(), [&](const sc::Generation& g) { return g.id == id; }),
+                                v.generations.end());
+        });
+    });
+}
+
+namespace
+{
+/// What a pad shows for a generated sound.
+SoundInfo GenerationInfo(const sc::Generation& g)
+{
+    SoundInfo s;
+    s.title = g.prompt.size() > 80 ? g.prompt.substr(0, 77) + "..." : g.prompt;
+    s.packTitle = "Generated: " + g.modelLabel;
+    s.publisher = "sample.cloud";
+    const bool loop = g.bars > 0 || g.raw.value("params", nlohmann::json::object()).value("mode", std::string()) == "loop";
+    s.sampleType = loop ? "loop" : g.bpm > 0 ? "" : "one_shot";
+    s.bpm = loop ? double(g.bpm) : 0; // a loop's tempo is exact; a phrase's is only asked for
+    s.durationMs = g.durationMs;
+    s.sizeBytes = g.sizeBytes;
+    return s;
+}
+} // namespace
+
+void CloudSession::UseGeneration(const std::string& id, int pad)
+{
+    std::optional<sc::Generation> gen;
+    Update([&](View& v) {
+        for (const auto& g : v.generations)
+            if (g.id == id && g.Done()) gen = g;
+        if (gen) v.genFetchingId = id;
+        v.genError.clear();
+    });
+    if (!gen) return;
+    m_genJobs.Post([this, g = *gen, pad] {
+        // the private copy on sample.cloud is what a kit saves; without one (older generations) a
+        // file of this computer's
+        const bool cloud = !g.privateAssetId.empty() && SafeId(g.privateAssetId);
+        const fs::path file = cloud ? DataFolder() / "cache" / "generated" / (g.privateAssetId + ".wav")
+                                    : DataFolder() / "Generated" / (g.id + ".wav");
+        std::error_code ec;
+        sc::Result<void> r;
+        if (!fs::is_regular_file(file, ec)) r = m_client->DownloadGenerationAudio(g, file, &m_stopping);
+        Update([&](View& v) {
+            v.genFetchingId.clear();
+            if (!r) SetGenerationError(v, r.error());
+        });
+        if (!r) return;
+        Result res{Result::Type::Generated};
+        res.assetId = cloud ? g.privateAssetId : "file:" + sc::PathToUtf8(file);
+        res.info = GenerationInfo(g);
+        res.pad = pad;
+        {
+            // decoded again from the file, not from a request made before it was there
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_requested.erase(res.assetId);
+        }
+        Post(std::move(res));
+    });
+}
+
+void CloudSession::StartGenerationPolling()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_polling) return;
+        m_polling = true;
+    }
+    m_genPollJobs.Post([this] { PollGenerations(); });
+}
+
+void CloudSession::PollGenerations()
+{
+    for (;;)
+    {
+        for (int i = 0; i < 20; ++i) // two seconds, a quick exit when the plugin goes away
+        {
+            if (m_stopping) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        std::vector<std::string> pending;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            for (const auto& g : m_view.generations)
+                if (g.Pending()) pending.push_back(g.id);
+            if (pending.empty() || m_view.account != Account::SignedIn)
+            {
+                m_polling = false;
+                return;
+            }
+        }
+        bool finished = false;
+        for (const auto& id : pending)
+        {
+            if (m_stopping) return;
+            auto r = m_client->GetGeneration(id);
+            if (!r)
+            {
+                HandleSignedOutError(r.error());
+                if (r.error().status == 404) // deleted elsewhere
+                    Update([&](View& v) {
+                        v.generations.erase(std::remove_if(v.generations.begin(), v.generations.end(), [&](const sc::Generation& g) { return g.id == id; }),
+                                            v.generations.end());
+                    });
+                continue;
+            }
+            finished = finished || !r->Pending();
+            Update([&](View& v) {
+                for (auto& g : v.generations)
+                    if (g.id == id) g = *r;
+            });
+            if (r->Pending()) continue;
+            // done: into the pack it was meant for
+            std::string packId;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (const auto it = m_genAutoPack.find(id); it != m_genAutoPack.end())
+                {
+                    packId = it->second;
+                    m_genAutoPack.erase(it);
+                }
+            }
+            if (!packId.empty() && r->Done())
+            {
+                const std::string msg = AddToPackNow(packId, id);
+                Update([&](View& v) { v.packsMessage = msg; });
+            }
+        }
+        if (finished) // the usage counts changed
+            if (auto list = m_client->ListGenerations(1)) Update([&](View& v) { v.genUsage = list->usage; });
+    }
+}
+
+// --- the user's packs ------------------------------------------------------------------------------
+
+std::string CloudSession::MyPacksUrl() { return "https://sample.cloud/library?tab=packs"; }
+
+std::string CloudSession::AddToPackNow(const std::string& packId, const std::string& generationId)
+{
+    std::string title = "the pack";
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto& p : m_view.myPacks)
+            if (p.id == packId) title = "\"" + p.title + "\"";
+    }
+    auto r = m_client->AddGenerationToMyPack(packId, generationId);
+    if (!r)
+    {
+        HandleSignedOutError(r.error());
+        return "Could not add it to " + title + ": " + Friendly(r.error());
+    }
+    Update([&](View& v) {
+        auto& in = v.genPacks[generationId];
+        if (std::find(in.begin(), in.end(), title) == in.end()) in.push_back(title);
+        for (auto& p : v.myPacks)
+            if (p.id == packId) p.itemCount += int(r->added.size());
+    });
+    if (!r->added.empty()) return "Added to " + title + ".";
+    if (!r->present.empty()) return "It is in " + title + " already.";
+    return "sample.cloud did not add it to " + title + " (not ready yet?).";
+}
+
+void CloudSession::LoadMyPacks()
+{
+    Update([](View& v) { v.myPacksLoading = true; });
+    m_packListJobs.Post([this] {
+        auto r = m_client->ListMyPacks();
+        if (!r) HandleSignedOutError(r.error());
+        Update([&](View& v) {
+            v.myPacksLoading = false;
+            v.myPacksLoaded = true;
+            if (r)
+                v.myPacks = std::move(*r);
+            else
+                v.packsMessage = "Your packs: " + Friendly(r.error());
+        });
+    });
+}
+
+void CloudSession::CreateMyPack(const std::string& title, const std::string& visibility, const std::string& generationId)
+{
+    Update([](View& v) { v.packsMessage = "Making the pack..."; });
+    m_genJobs.Post([this, title, visibility, generationId] {
+        auto r = m_client->CreateMyPack(title, {}, visibility);
+        if (!r)
+        {
+            HandleSignedOutError(r.error());
+            Update([&](View& v) {
+                v.packsMessage = r.error().status == 403 && visibility != "private"
+                                     ? "Sharing a pack needs a confirmed email on sample.cloud; make it private or confirm it."
+                                     : "Could not make the pack: " + Friendly(r.error());
+            });
+            return;
+        }
+        Update([&](View& v) {
+            v.myPacks.insert(v.myPacks.begin(), *r);
+            v.packsMessage = "Made the pack \"" + r->title + "\".";
+        });
+        if (!generationId.empty())
+        {
+            const std::string msg = AddToPackNow(r->id, generationId);
+            Update([&](View& v) { v.packsMessage = msg; });
+        }
+    });
+}
+
+void CloudSession::AddGenerationToPack(const std::string& packId, const std::string& generationId)
+{
+    m_genJobs.Post([this, packId, generationId] {
+        const std::string msg = AddToPackNow(packId, generationId);
+        Update([&](View& v) { v.packsMessage = msg; });
     });
 }
 

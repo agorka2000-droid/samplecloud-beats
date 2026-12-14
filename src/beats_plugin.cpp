@@ -795,6 +795,11 @@ void BeatsPlugin::OnMainThread()
                     m_engine.PlayAudition(m_auditionSerial); // after the program with it (queued behind Publish)
                 }
                 break;
+            case CloudSession::Result::Type::Generated:
+                // a sound the user generated, onto the pad it was sent to
+                m_sounds.erase(r.assetId);
+                AssignSound(r.pad, r.assetId, r.info);
+                break;
             case CloudSession::Result::Type::Kit:
             {
                 KitMeta meta;

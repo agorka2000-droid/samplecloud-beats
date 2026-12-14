@@ -27,7 +27,7 @@ FetchContent_MakeAvailable(clap-wrapper)
 # --- samplecloud-cpp (+ nlohmann/json) ---
 FetchContent_Declare(samplecloud
     GIT_REPOSITORY https://github.com/agorka2000-droid/samplecloud-cpp.git
-    GIT_TAG 2040cfdc33f5fb17a0ed536b9ed95d42eaad202a)
+    GIT_TAG 24753c792bf8b8ce1d6c43d839fc4858d00f87bd)
 FetchContent_MakeAvailable(samplecloud)
 foreach(t samplecloud nlohmann_json)
     if(TARGET ${t})

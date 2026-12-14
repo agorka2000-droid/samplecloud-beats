@@ -7,10 +7,12 @@
 //
 //   scbeats_cloud_check            run the checks (needs a session)
 //   scbeats_cloud_check --sign-in  sign in first (device flow: open the link and enter the code)
+//   scbeats_cloud_check --generate generate a sound into a new private pack and onto a pad (then deletes both)
 
 #include "audio_file.h"
 #include "cloud_session.h"
 #include "kit.h"
+#include "plugin_info.h"
 
 #include <samplecloud/samplecloud.h>
 
@@ -18,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -99,14 +102,120 @@ bool WriteTone(const fs::path& file)
     }
     return f.good();
 }
+/// --generate: a sound made with sample.cloud's models goes into a new private pack and onto a pad;
+/// the pack and the generation are deleted at the end (one generation of the daily limit is used).
+int GenerateChecks(CloudSession& s)
+{
+    bool needsScope = true;
+    WaitFor(s, [&](const CloudSession::View& v) {
+        needsScope = v.genNeedsScope;
+        return v.account == CloudSession::Account::SignedIn;
+    }, 30);
+    Check(!needsScope, "the session may generate (scope \"generate\")");
+    if (needsScope)
+    {
+        std::printf("Sign in again in Beats (Generate tab: Sign in again), then run this again.\n");
+        return 1;
+    }
+
+    s.LoadGenerationModels();
+    bool hasModel = false;
+    WaitFor(s, [&](const CloudSession::View& v) {
+        for (const auto& m : v.genModels) hasModel = hasModel || m.id == "sa3-sfx";
+        return !v.genModels.empty() || !v.genModelsError.empty();
+    }, 30);
+    Check(hasModel, "models: HQ One-shot (sa3-sfx) is there");
+
+    // a private pack for it
+    s.LoadMyPacks();
+    WaitFor(s, [](const CloudSession::View& v) { return v.myPacksLoaded; }, 30);
+    const std::string title = "Beats check " + std::to_string(std::time(nullptr));
+    s.CreateMyPack(title, "private");
+    std::string packId, msg;
+    WaitFor(s, [&](const CloudSession::View& v) {
+        for (const auto& p : v.myPacks)
+            if (p.title == title) packId = p.id;
+        msg = v.packsMessage;
+        return !packId.empty() || msg.rfind("Could not", 0) == 0;
+    }, 30);
+    Check(!packId.empty(), "pack: made a private pack (" + msg + ")");
+    if (packId.empty()) return 1;
+
+    // generate, straight into the pack
+    sc::GenerationRequest rq;
+    rq.model = "sa3-sfx";
+    rq.prompt = "Deep electric bass guitar, one sustained note C2, clean, dry, no reverb";
+    rq.seconds = 2;
+    s.Generate(rq, packId);
+    std::string genId, status, error;
+    WaitFor(s, [&](const CloudSession::View& v) {
+        error = v.genError;
+        if (!v.generations.empty() && v.generations.front().prompt == rq.prompt) genId = v.generations.front().id;
+        return !genId.empty() || !error.empty();
+    }, 30);
+    Check(!genId.empty(), "generate: queued" + (error.empty() ? std::string() : " (" + error + ")"));
+    if (genId.empty()) return 1;
+    sc::Generation done;
+    const auto t0 = std::chrono::steady_clock::now();
+    WaitFor(s, [&](const CloudSession::View& v) {
+        for (const auto& g : v.generations)
+            if (g.id == genId) done = g;
+        return !done.Pending() && !done.status.empty();
+    }, 600);
+    std::printf("      %s after %.0f s\n", done.status.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    Check(done.Done(), "generate: done" + (done.error.empty() ? std::string() : " (" + done.error + ")"));
+    Check(!done.privateAssetId.empty(), "generate: a private copy for kits and packs: " + done.privateAssetId);
+    bool inPack = false;
+    WaitFor(s, [&](const CloudSession::View& v) {
+        msg = v.packsMessage;
+        inPack = v.genPacks.count(genId) > 0;
+        return inPack || msg.rfind("Could not", 0) == 0;
+    }, 30);
+    Check(inPack, "pack: the sound went into it when done (" + msg + ")");
+
+    // onto a pad
+    s.UseGeneration(genId, 5);
+    auto used = WaitResult(s, CloudSession::Result::Type::Generated, 120);
+    Check(used && used->assetId == done.privateAssetId && used->pad == 5, "pad: the generation comes for pad 5 under its private id");
+    if (used)
+    {
+        std::printf("      pad shows: %s (%s)\n", used->info.title.c_str(), used->info.sampleType.c_str());
+        s.RequestSound(used->assetId, used->info, true);
+        auto sound = WaitResult(s, CloudSession::Result::Type::Sound, 120);
+        Check(sound && sound->audio && sound->audio->Seconds() > 0.5, "pad: it decodes from the fetched file");
+    }
+
+    // the pack, as sample.cloud lists it; then away with both
+    sc::ClientConfig cfg;
+    if (const char* api = std::getenv("SAMPLECLOUD_API"); api && *api) cfg.apiBase = api;
+    cfg.clientId = SCBEATS_OAUTH_CLIENT_ID;
+    cfg.userAgent = "SampleCloudBeats-check";
+    cfg.tokenStore = sc::MakeDefaultTokenStore(SCBEATS_TOKEN_STORE_NAME);
+    sc::Client client(cfg);
+    auto packs = client.ListMyPacks(done.privateAssetId);
+    bool listed = false;
+    if (packs)
+        for (const auto& p : *packs) listed = listed || (p.id == packId && p.containsAsset && p.itemCount == 1);
+    Check(listed, "pack: /v1/me/packs has it with the sound");
+    Check(bool(client.DeleteMyPack(packId)), "cleanup: pack deleted");
+    s.DeleteGeneration(genId);
+    WaitFor(s, [&](const CloudSession::View& v) {
+        for (const auto& g : v.generations)
+            if (g.id == genId) return false;
+        return true;
+    }, 30);
+    std::printf(g_failed ? "%d check(s) failed\n" : "all checks passed\n", g_failed);
+    return g_failed ? 1 : 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
 {
-    const bool signIn = argc > 1 && std::strcmp(argv[1], "--sign-in") == 0;
+    bool signIn = false;
+    for (int i = 1; i < argc; ++i) signIn = signIn || std::strcmp(argv[i], "--sign-in") == 0;
     CloudSession s([] {});
     WaitFor(s, [](const CloudSession::View& v) { return v.account != CloudSession::Account::Checking; }, 30);
-    if (!s.SignedIn())
+    if (!s.SignedIn() || signIn) // --sign-in: again, also over a session (one with more permissions)
     {
         if (!signIn)
         {
@@ -127,6 +236,8 @@ int main(int argc, char** argv)
         if (!s.SignedIn()) return std::printf("Not signed in.\n"), 2;
     }
     std::printf("signed in\n");
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--generate") == 0) return GenerateChecks(s);
 
     // an anonymous client: what visitors see
     sc::ClientConfig anonCfg;

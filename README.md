@@ -51,6 +51,13 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   quality (the lossless web copy) without signing in. Signed in, sounds come as originals into
   the sample.cloud library on your computer, shared with SampleCloud Player and the command-line
   client; one sign-in serves both plugins.
+- **Generate sounds:** the browser's Generate tab makes sounds with sample.cloud's models (as on
+  [sample.cloud/generate](https://sample.cloud/generate)): starting points for a bass note, an 808, a
+  pad chord, a vocal hook, a sax lick and a drum loop, or any prompt, with the note, tempo, key, bars
+  or lyrics the model takes, up to three takes at once. A finished sound goes onto a pad (button,
+  double-click or drag) as your own unlisted sound on sample.cloud, so a saved kit keeps it, and into
+  your packs (**Into pack** for every new sound, or **+** for one; private, unlisted or public).
+  Free with an account within a daily limit; it needs a confirmed email.
 - **Your own files:** drop WAV, AIFF, FLAC, MP3 or Ogg files onto a pad (several fill the pads after
   it), or load them from the pad's menu.
 - **Kits on sample.cloud:** signed in, **Save** keeps the kit in your account (private, unlisted
