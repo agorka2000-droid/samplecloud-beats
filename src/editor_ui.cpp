@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
+#include <utility>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -505,7 +506,40 @@ void EditorUi::AssignAsset(int pad, const samplecloud::Asset& a)
     m_plugin.AssignSound(pad, a.id, InfoFrom(a));
 }
 
+namespace
+{
+std::string NameKey(const std::string& s)
+{
+    std::string out;
+    for (unsigned char c : s)
+        if (!std::isspace(c) || (!out.empty() && out.back() != ' ')) out += std::isspace(c) ? ' ' : char(std::tolower(c));
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+} // namespace
+
 void EditorUi::Save(bool asNew)
+{
+    m_saveOverId.clear();
+    // a new kit on sample.cloud with the name of one the user has: ask first
+    const KitMeta& meta = m_plugin.Meta();
+    const bool signedIn = m_plugin.Cloud().SignedIn();
+    const bool makesNew = asNew || meta.id.empty() || !meta.editable;
+    if (signedIn && makesNew && m_v)
+    {
+        const std::string key = NameKey(meta.title.empty() ? "Untitled kit" : meta.title);
+        for (const auto& k : m_v->myKits)
+            if (!k.id.empty() && NameKey(k.title.empty() ? "Untitled kit" : k.title) == key)
+            {
+                m_replaceAsk = k;
+                m_replaceAsNew = asNew;
+                return;
+            }
+    }
+    SaveNow(asNew);
+}
+
+void EditorUi::SaveNow(bool asNew)
 {
     if (m_plugin.Cloud().SignedIn() && m_plugin.LocalFilePads() > 0)
     {
@@ -514,7 +548,50 @@ void EditorUi::Save(bool asNew)
         m_rightsConfirmed = false;
     }
     else
-        m_plugin.SaveKit(asNew);
+        m_plugin.SaveKit(asNew, false, m_saveOverId);
+}
+
+void EditorUi::DrawReplaceQuestion()
+{
+    if (!m_replaceAsk.id.empty())
+    {
+        ImGui::OpenPopup("replace_kit");
+        m_replaceTitle = m_replaceAsk.title;
+        m_replaceId = m_replaceAsk.id;
+        m_replaceAsk = {};
+    }
+    const ImVec2 size = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, size.y * 0.5f), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(PX(440), 0));
+    if (!ImGui::BeginPopupModal("replace_kit", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize)) return;
+    ImGui::PushTextWrapPos(PX(420));
+    ImGui::PushFont(m_fontTitle);
+    ImGui::Text("Replace \"%s\"?", m_replaceTitle.empty() ? "Untitled kit" : m_replaceTitle.c_str());
+    ImGui::PopFont();
+    ImGui::Spacing();
+    ImGui::TextWrapped("You already have a kit with this name on sample.cloud. Replace it with this one, or keep both "
+                       "(rename this kit at the top first to tell them apart).");
+    ImGui::Spacing();
+    if (ImGui::Button("Replace"))
+    {
+        ImGui::CloseCurrentPopup();
+        m_saveOverId = m_replaceId;
+        const bool asNew = m_replaceAsNew;
+        const std::string over = m_saveOverId;
+        SaveNow(asNew);
+        m_saveOverId = over; // for the upload question that may follow
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Keep both"))
+    {
+        ImGui::CloseCurrentPopup();
+        m_saveOverId.clear();
+        SaveNow(m_replaceAsNew);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+    ImGui::PopTextWrapPos();
+    ImGui::EndPopup();
 }
 
 void EditorUi::DrawUploadQuestion()
@@ -543,14 +620,14 @@ void EditorUi::DrawUploadQuestion()
     ImGui::BeginDisabled(!m_rightsConfirmed);
     if (ImGui::Button("Upload and save"))
     {
-        m_plugin.SaveKit(m_uploadAsNew, true);
+        m_plugin.SaveKit(m_uploadAsNew, true, m_saveOverId);
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button("Save without them"))
     {
-        m_plugin.SaveKit(m_uploadAsNew, false);
+        m_plugin.SaveKit(m_uploadAsNew, false, m_saveOverId);
         ImGui::CloseCurrentPopup();
     }
     ImGui::SetItemTooltip("Those pads are empty in the kit on sample.cloud; here they keep their files.");
@@ -631,6 +708,12 @@ void EditorUi::Frame()
     CloudSession::View v;
     m_plugin.Cloud().Read([&](const CloudSession::View& view) { v = view; });
     m_v = &v;
+    // the user's kits, to know their names when a new one is saved
+    if (v.account == CloudSession::Account::SignedIn && !v.kitsLoaded && !v.kitsLoading && ImGui::GetTime() - m_kitsRequested > 30)
+    {
+        m_kitsRequested = ImGui::GetTime();
+        m_plugin.Cloud().LoadKits();
+    }
     if (!m_searchedOnce)
     {
         m_searchedOnce = true;
@@ -805,6 +888,7 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
     rx -= PX(6) + PX(62);
     if (Button("save", v.kitBusy ? "Saving" : "Save", rx, by, PX(62), bh, m_plugin.Dirty(), !v.kitBusy)) Save(false);
     DrawUploadQuestion();
+    DrawReplaceQuestion();
     rx -= PX(6) + PX(86);
     {
         const std::string label = meta.visibility == "public" ? "Public" : meta.visibility == "unlisted" ? "Unlisted" : "Private";
@@ -922,15 +1006,15 @@ void EditorUi::DrawAccount(const CloudSession::View& v, float x, float y, float 
 void EditorUi::DrawKitsMenu(const CloudSession::View& v)
 {
     const float W = ImGui::GetIO().DisplaySize.x;
-    ImGui::SetNextWindowPos(ImVec2(W - PX(14) - PX(130) - PX(8) - PX(64), PX(52)), ImGuiCond_Appearing);
-    ImGui::SetNextWindowSize(ImVec2(PX(340), 0));
+    ImGui::SetNextWindowPos(ImVec2(W - PX(14) - PX(380), PX(52)), ImGuiCond_Appearing); // under Kits, to the right edge
+    ImGui::SetNextWindowSize(ImVec2(PX(380), 0));
     if (!ImGui::BeginPopup("kits")) return;
     const KitMeta& meta = m_plugin.Meta();
     if (ImGui::Selectable("New kit")) m_plugin.NewKit();
     if (ImGui::Selectable("Open kit file...")) m_pick = Pick::KitFile;
     ImGui::Separator();
 
-    auto list = [&](const char* title, const std::vector<CloudSession::KitEntry>& kits, const char* empty) {
+    auto list = [&](const char* title, const std::vector<CloudSession::KitEntry>& kits, const char* empty, bool mine) {
         ImGui::PushFont(m_fontLabel);
         ImGui::TextColored(Col4(kEngraveColor), "%s", title);
         ImGui::PopFont();
@@ -945,6 +1029,8 @@ void EditorUi::DrawKitsMenu(const CloudSession::View& v)
             ImGui::PushID(int(i));
             ImGui::PushID(title);
             const bool current = (!k.id.empty() && k.id == meta.id) || (!k.path.empty() && k.path == m_plugin.KitFile());
+            const float rowY = ImGui::GetCursorScreenPos().y;
+            if (mine) ImGui::SetNextItemAllowOverlap();
             if (ImGui::Selectable(k.title.empty() ? "Untitled kit" : k.title.c_str(), current))
             {
                 if (!k.id.empty())
@@ -952,10 +1038,36 @@ void EditorUi::DrawKitsMenu(const CloudSession::View& v)
                 else
                     m_plugin.OpenKitFile(k.path);
             }
+            const bool rowHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
+            if (mine && ImGui::BeginPopupContextItem("##kitctx"))
+            {
+                if (ImGui::Selectable("Open")) k.id.empty() ? m_plugin.OpenKitFile(k.path) : m_plugin.OpenKit(k.id);
+                if (ImGui::Selectable("Delete...")) m_deleteAsk = k, m_deleteOpen = true;
+                ImGui::EndPopup();
+            }
             if (!k.info.empty())
             {
                 ImGui::SameLine(PX(220));
                 ImGui::TextDisabled("%s", k.info.c_str());
+            }
+            if (mine)
+            {
+                // a delete button on the row under the mouse
+                const float bw = PX(22), bx = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - bw;
+                ImGui::SetCursorScreenPos(ImVec2(bx, rowY));
+                const bool click = ImGui::InvisibleButton("##del", ImVec2(bw, ImGui::GetTextLineHeight()));
+                const bool hov = ImGui::IsItemHovered();
+                if (rowHovered || hov)
+                {
+                    ImDrawList* pdl = ImGui::GetWindowDrawList();
+                    const ImVec2 c = (ImGui::GetItemRectMin() + ImGui::GetItemRectMax()) * 0.5f;
+                    pdl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), Col(hov ? 0x5a2a2a : 0x2a2d31), PX(3));
+                    const float r = PX(3.5f);
+                    pdl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), Col(hov ? kRedColor : 0xaab0b7), PX(1.5f));
+                    pdl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), Col(hov ? kRedColor : 0xaab0b7), PX(1.5f));
+                    ImGui::SetItemTooltip("Delete this kit");
+                    if (click) m_deleteAsk = k, m_deleteOpen = true;
+                }
             }
             ImGui::PopID();
             ImGui::PopID();
@@ -971,15 +1083,15 @@ void EditorUi::DrawKitsMenu(const CloudSession::View& v)
         ImGui::TextDisabled("Sign in to see your kits.");
     }
     else
-        list("MY KITS ON SAMPLE.CLOUD", v.myKits, "No kits yet.");
+        list("MY KITS ON SAMPLE.CLOUD", v.myKits, "No kits yet.", true);
     ImGui::Spacing();
-    list("ON THIS COMPUTER", v.localKits, "No kit files yet.");
+    list("ON THIS COMPUTER", v.localKits, "No kit files yet.", true);
     if (ImGui::SmallButton("Save as a file")) m_plugin.SaveKitFile();
     ImGui::SetItemTooltip("Save this kit as a file on this computer (sounds from your computer stay on their pads).");
     ImGui::SameLine();
     if (ImGui::SmallButton("Show folder")) platform::OpenFolder(CloudSession::LocalKitsFolder());
     ImGui::Spacing();
-    list("PUBLIC KITS", v.publicKits, "None found.");
+    list("PUBLIC KITS", v.publicKits, "None found.", false);
     if (!v.kitsError.empty()) ImGui::TextColored(Col4(kRedColor), "%s", v.kitsError.c_str());
     ImGui::EndChild();
 
@@ -987,21 +1099,38 @@ void EditorUi::DrawKitsMenu(const CloudSession::View& v)
     if (canDelete)
     {
         ImGui::Separator();
-        if (ImGui::Selectable("Delete this kit...", false, ImGuiSelectableFlags_NoAutoClosePopups)) ImGui::OpenPopup("delete_kit");
-        if (ImGui::BeginPopupModal("delete_kit", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+        if (ImGui::Selectable("Delete this kit...", false, ImGuiSelectableFlags_NoAutoClosePopups))
         {
-            ImGui::Text("Delete \"%s\"%s?", meta.title.empty() ? "Untitled kit" : meta.title.c_str(),
-                        !meta.id.empty() ? " from sample.cloud" : " (the file on this computer)");
-            ImGui::TextDisabled("This cannot be undone.");
-            if (ImGui::Button("Delete"))
-            {
-                m_plugin.DeleteKit();
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
+            m_deleteAsk = {};
+            m_deleteAsk.id = meta.editable ? meta.id : std::string();
+            m_deleteAsk.path = m_plugin.KitFile();
+            m_deleteAsk.title = meta.title;
+            m_deleteOpen = true;
         }
+    }
+    if (m_deleteOpen)
+    {
+        ImGui::OpenPopup("delete_kit");
+        m_deleteOpen = false;
+    }
+    if (ImGui::BeginPopupModal("delete_kit", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
+    {
+        ImGui::Text("Delete \"%s\"%s?", m_deleteAsk.title.empty() ? "Untitled kit" : m_deleteAsk.title.c_str(),
+                    !m_deleteAsk.id.empty() ? " from sample.cloud" : " (the file on this computer)");
+        ImGui::TextDisabled("This cannot be undone.");
+        if (ImGui::Button("Delete"))
+        {
+            m_plugin.DeleteKit(m_deleteAsk.id, m_deleteAsk.path);
+            m_deleteAsk = {};
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel"))
+        {
+            m_deleteAsk = {};
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
     }
     ImGui::EndPopup();
 }

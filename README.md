@@ -74,8 +74,10 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
 - **Your own files:** drop WAV, AIFF, FLAC, MP3 or Ogg files onto a pad (several fill the pads after
   it), or load them from the pad's menu.
 - **Kits on sample.cloud:** signed in, **Save** keeps the kit in your account (private, unlisted
-  or public), **Save as new** makes a copy, the Kits menu lists your kits and the public ones, and
-  **Share** copies the link of an unlisted or public kit. Pads with files from your computer can go
+  or public), **Save as new** makes a copy (a kit you already have of the same name: replace it or
+  keep both), the Kits menu lists your kits and the public ones (your own ones and your kit files
+  have a delete button, also on right-click), and **Share** copies the link of an unlisted or
+  public kit. Pads with files from your computer can go
   along: after you confirm you made the sounds or may share them, they are uploaded with the kit
   and stay unlisted, playing only in kits that use them. Signed out (or with *Save as a file* in
   the Kits menu), kits are saved as files on this computer

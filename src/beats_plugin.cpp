@@ -664,11 +664,11 @@ int BeatsPlugin::LocalFilePads() const
     return n;
 }
 
-void BeatsPlugin::SaveKit(bool asNew, bool uploadFiles)
+void BeatsPlugin::SaveKit(bool asNew, bool uploadFiles, const std::string& overId)
 {
     m_kit.volume = float(ParamValue(kParamVolume));
     CloudSession::SaveRequest rq;
-    rq.id = !asNew && !m_meta.id.empty() && m_meta.editable ? m_meta.id : std::string();
+    rq.id = !overId.empty() ? overId : !asNew && !m_meta.id.empty() && m_meta.editable ? m_meta.id : std::string();
     rq.title = m_meta.title.empty() ? "Untitled kit" : m_meta.title;
     rq.visibility = m_meta.visibility;
     rq.kit = m_kit;
@@ -698,6 +698,14 @@ void BeatsPlugin::DeleteKit()
     else
         return;
     NewKit();
+}
+
+void BeatsPlugin::DeleteKit(const std::string& id, const std::string& path)
+{
+    const bool open = (!id.empty() && id == m_meta.id) || (!path.empty() && path == m_kitFile);
+    if (open)
+        return DeleteKit();
+    Cloud().DeleteKit(id, path);
 }
 
 // =====================================================================================

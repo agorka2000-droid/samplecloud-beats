@@ -1341,6 +1341,7 @@ void CloudSession::DeleteKit(const std::string& id, const std::string& path)
             v.kitMessage = msg;
             v.kitsLoaded = false;
         });
+        LoadKits(); // the menu shows the list without it
     });
 }
 

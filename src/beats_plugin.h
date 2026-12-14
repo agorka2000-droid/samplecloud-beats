@@ -77,12 +77,15 @@ public:
     /// Saves on sample.cloud (over the user's own kit unless asNew), or to a file on this computer
     /// when signed out. uploadFiles: the user confirmed the rights to the files on pads, which are
     /// uploaded first.
-    void SaveKit(bool asNew, bool uploadFiles = false);
+    /// overId: the user's kit on sample.cloud to save over (one of the same name), instead of a new one
+    void SaveKit(bool asNew, bool uploadFiles = false, const std::string& overId = {});
     /// Saves the kit as a file on this computer.
     void SaveKitFile();
     /// Pads playing files from this computer.
     int LocalFilePads() const;
     void DeleteKit();
+    /// A kit from the Kits menu: the open one starts a new kit after it.
+    void DeleteKit(const std::string& id, const std::string& path);
     /// The kit file this kit was opened from or saved to, if any.
     const std::string& KitFile() const { return m_kitFile; }
 

@@ -111,6 +111,8 @@ private:
     /// Save / Save as new: asks first whether to upload the pads' own files.
     void Save(bool asNew);
     void DrawUploadQuestion();
+    void DrawReplaceQuestion();
+    void SaveNow(bool asNew);
 
     BeatsPlugin& m_plugin;
     void* m_native;
@@ -171,6 +173,13 @@ private:
     double m_messageTime = -10;
     bool m_helpOpen = false;
     bool m_uploadAsk = false, m_uploadAsNew = false, m_rightsConfirmed = false;
+    std::string m_saveOverId;           ///< saving over the user's kit of the same name
+    CloudSession::KitEntry m_replaceAsk; ///< a kit of the same name: replace it? (id empty: no question)
+    bool m_replaceAsNew = false;
+    std::string m_replaceTitle, m_replaceId; ///< the question that is up
+    CloudSession::KitEntry m_deleteAsk;  ///< a kit from the menu to delete, once confirmed
+    bool m_deleteOpen = false;
+    double m_kitsRequested = -100;      ///< when the user's kits were last asked for (to know names)
     float m_meter[2] = {0, 0};
     double m_lastFrame = 0;
     const CloudSession::View* m_v = nullptr; ///< during a frame
