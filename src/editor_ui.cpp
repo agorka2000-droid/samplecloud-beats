@@ -2304,6 +2304,9 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         const char* counts[] = {"x1", "x2", "x3"};
         const int c = Segmented("gencount", counts, 3, m_genCount - 1, x, cy, PX(96), PX(30));
         if (c >= 0) m_genCount = c + 1;
+        if (ImGui::IsMouseHoveringRect(ImVec2(x, cy), ImVec2(x + PX(96), cy + PX(30))))
+            ImGui::SetTooltip("How many takes one Generate makes: x3 makes three different sounds from the same prompt.\n"
+                              "Each take counts as one generation of the day.");
         const std::string prompt = ReplaceAll(ReplaceAll(m_genPrompt, "\n", " "), "{note}", NoteName(m_genNote));
         const bool lyricsOk = !(model && model->lyrics) || m_genLyrics[0] != 0;
         const bool room = v.genUsage.maxPending <= 0 || v.genUsage.pending + m_genCount <= v.genUsage.maxPending;
