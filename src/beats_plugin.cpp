@@ -124,6 +124,14 @@ struct PluginCallbacks
     static clap_process_status process(const clap_plugin* p, const clap_process* pr) { return BeatsPlugin::From(p)->Process(pr); }
     static const void* get_extension(const clap_plugin* p, const char* id) { return BeatsPlugin::From(p)->GetExtension(id); }
     static void on_main_thread(const clap_plugin* p) { BeatsPlugin::From(p)->OnMainThread(); }
+    // timer-support: under hosts that must not get request_callback (clap_host_requests.h) a host
+    // timer stands in for it
+    static void timer_on_timer(const clap_plugin* p, clap_id timerId)
+    {
+        BeatsPlugin* self = BeatsPlugin::From(p);
+        bool callback = false;
+        if (self->m_hostRequests.OnTimer(timerId, callback) && callback) self->OnMainThread();
+    }
 
     static uint32_t audio_ports_count(const clap_plugin*, bool isInput) { return isInput ? 0 : 1; }
     static bool audio_ports_get(const clap_plugin*, uint32_t index, bool isInput, clap_audio_port_info* info)
@@ -213,6 +221,7 @@ const clap_plugin_params kParams = {PluginCallbacks::params_count,         Plugi
                                     PluginCallbacks::params_get_value,     PluginCallbacks::params_value_to_text,
                                     PluginCallbacks::params_text_to_value, PluginCallbacks::params_flush};
 const clap_plugin_state kState = {PluginCallbacks::state_save, PluginCallbacks::state_load};
+const clap_plugin_timer_support kTimerSupport = {PluginCallbacks::timer_on_timer};
 const clap_plugin_gui kGui = {PluginCallbacks::gui_is_api_supported,
                               PluginCallbacks::gui_get_preferred_api,
                               PluginCallbacks::gui_create,
@@ -269,15 +278,14 @@ BeatsPlugin::~BeatsPlugin()
     m_editor.reset();
     m_renderJobs.Stop();
     m_cloud.reset(); // stops its threads
+    m_hostRequests.Shutdown();
 }
 
 CloudSession& BeatsPlugin::Cloud()
 {
     if (!m_cloud)
     {
-        m_cloud = std::make_unique<CloudSession>([host = m_host] {
-            if (host && host->request_callback) host->request_callback(host);
-        });
+        m_cloud = std::make_unique<CloudSession>([this] { m_hostRequests.RequestCallback(); });
         RequestSounds();
     }
     return *m_cloud;
@@ -285,10 +293,9 @@ CloudSession& BeatsPlugin::Cloud()
 
 bool BeatsPlugin::Init()
 {
+    m_hostRequests.Init(m_host); // see clap_host_requests.h for the hosts that crash on some requests
     if (m_host && m_host->get_extension)
     {
-        m_hostParams = static_cast<const clap_host_params*>(m_host->get_extension(m_host, CLAP_EXT_PARAMS));
-        m_hostState = static_cast<const clap_host_state*>(m_host->get_extension(m_host, CLAP_EXT_STATE));
         m_hostGui = static_cast<const clap_host_gui*>(m_host->get_extension(m_host, CLAP_EXT_GUI));
     }
     m_uiZoom = LoadUiZoom();
@@ -312,6 +319,7 @@ const void* BeatsPlugin::GetExtension(const char* id)
     if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS)) return &kNotePorts;
     if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kParams;
     if (!std::strcmp(id, CLAP_EXT_STATE)) return &kState;
+    if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT)) return &kTimerSupport;
     if (!std::strcmp(id, CLAP_EXT_GUI) && EditorWindow::PlatformApi()) return &kGui;
     return nullptr;
 }
@@ -412,7 +420,7 @@ clap_process_status BeatsPlugin::Process(const clap_process* pr)
         if (std::fabs(t - m_lastHostBpmSeen) > 0.005)
         {
             m_lastHostBpmSeen = t;
-            if (m_followHost.load(std::memory_order_relaxed) && m_host && m_host->request_callback) m_host->request_callback(m_host);
+            if (m_followHost.load(std::memory_order_relaxed)) m_hostRequests.RequestCallback();
         }
     }
     const double bpm = EffectiveBpm();
@@ -463,7 +471,7 @@ void BeatsPlugin::Select(int index) { m_selected = std::clamp(index, 0, kPadsPer
 
 void BeatsPlugin::MarkHostDirty()
 {
-    if (m_hostState) m_hostState->mark_dirty(m_host);
+    m_hostRequests.MarkDirty();
 }
 
 void BeatsPlugin::MarkDirty()
@@ -634,7 +642,7 @@ void BeatsPlugin::ApplyKitData(KitData kit, const KitMeta& meta, std::map<std::s
     // the kit's volume is the master volume parameter
     m_params[kParamVolume].store(m_kit.volume, std::memory_order_relaxed);
     PushUiEvent(UiEvent::Value, kParamVolume, m_kit.volume);
-    if (m_hostParams) m_hostParams->rescan(m_host, CLAP_PARAM_RESCAN_VALUES);
+    m_hostRequests.RescanParams(CLAP_PARAM_RESCAN_VALUES);
     m_dirty = false;
     MarkHostDirty();
     m_engine.StopAll();
@@ -790,7 +798,7 @@ void BeatsPlugin::Rebuild()
                     std::lock_guard<std::mutex> lock(m_renderMutex);
                     m_renderDone.push_back({j.key, j.id, out, slices});
                 }
-                if (m_host && m_host->request_callback) m_host->request_callback(m_host);
+                m_hostRequests.RequestCallback();
             }
         });
     }
@@ -1106,7 +1114,7 @@ void BeatsPlugin::BeginGesture(clap_id id)
 {
     if (!FindParam(id)) return;
     PushUiEvent(UiEvent::GestureBegin, id, 0.0);
-    if (m_hostParams) m_hostParams->request_flush(m_host);
+    m_hostRequests.RequestParamFlush();
 }
 
 void BeatsPlugin::SetParamFromUi(clap_id id, double value)
@@ -1115,14 +1123,14 @@ void BeatsPlugin::SetParamFromUi(clap_id id, double value)
     value = ClampParam(id, value);
     m_params[id].store(value, std::memory_order_relaxed);
     PushUiEvent(UiEvent::Value, id, value);
-    if (m_hostParams) m_hostParams->request_flush(m_host);
+    m_hostRequests.RequestParamFlush();
 }
 
 void BeatsPlugin::EndGesture(clap_id id)
 {
     if (!FindParam(id)) return;
     PushUiEvent(UiEvent::GestureEnd, id, 0.0);
-    if (m_hostParams) m_hostParams->request_flush(m_host);
+    m_hostRequests.RequestParamFlush();
     MarkHostDirty();
 }
 
@@ -1195,7 +1203,7 @@ bool BeatsPlugin::StateLoadFromString(const std::string& text)
         SetBank(u->value("bank", 0));
         Select(u->value("selected", 0));
     }
-    if (m_hostParams) m_hostParams->rescan(m_host, CLAP_PARAM_RESCAN_VALUES);
+    m_hostRequests.RescanParams(CLAP_PARAM_RESCAN_VALUES);
     return true;
 }
 

@@ -7,6 +7,7 @@
 // renders loops at the kit's tempo. The main thread owns the kit and publishes what the audio
 // thread plays as an Engine Program.
 
+#include "clap_host_requests.h"
 #include "cloud_session.h"
 #include "engine.h"
 #include "kit.h"
@@ -187,8 +188,7 @@ private:
 
     clap_plugin m_plugin{};
     const clap_host* m_host = nullptr;
-    const clap_host_params* m_hostParams = nullptr;
-    const clap_host_state* m_hostState = nullptr;
+    clap_host_requests::HostRequests m_hostRequests;
 
     Engine m_engine;
     std::unique_ptr<CloudSession> m_cloud;

@@ -68,6 +68,7 @@ set(SCBEATS_SOURCES
     src/audio_file.h
     src/beats_plugin.cpp
     src/beats_plugin.h
+    src/clap_host_requests.h
     src/cloud_session.cpp
     src/cloud_session.h
     src/editor_platform.h
