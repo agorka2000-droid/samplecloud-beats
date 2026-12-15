@@ -73,6 +73,10 @@ private:
     /// The browser's Generate tab: make sounds with sample.cloud's models and put them on pads.
     void DrawGenerate(const CloudSession::View& v, float x, float y, float w, float h);
     void ApplyGenRecipe(int recipe);
+    /// The model's own parameters without a fixed control (GenOwnParam), a row of fields
+    void DrawGenParams(const CloudSession::View& v, const samplecloud::GenerationModel& model, float x, float& cy, float w);
+    /// What one of them is set to: the value picked, else its default (null: none)
+    nlohmann::json GenValue(const samplecloud::GenerationModel& model, const samplecloud::GenerationParam& p) const;
     int GenBpm() const; ///< the tempo sounds are made at: the plugin's, 40..220
     void DrawFxView(float x, float y, float w, float h);
     void DrawSlotCard(int slot, float x, float y, float w, float h);
@@ -163,13 +167,16 @@ private:
     // generate
     int m_genRecipe = -1;
     std::string m_genModel; ///< model id; empty = the first
-    char m_genPrompt[301] = {};
+    char m_genPrompt[1201] = {}; ///< up to 300 characters of any language in UTF-8
     char m_genLyrics[1000] = {};
     float m_genSeconds = 0; ///< 0 = the model's default
     int m_genBars = 2;
     int m_genKey = -1; ///< 0..23: C major .. B minor; -1 = the model chooses
     int m_genNote = 36;
     int m_genCount = 1;
+    /// values of the model's own parameters that the panel has no fixed control for (the Voice
+    /// model's voice, delivery, language), by model id, then parameter name; left out = its default
+    std::map<std::string, std::map<std::string, nlohmann::json>> m_genValues;
     std::string m_selectedGen;
 
     // top bar

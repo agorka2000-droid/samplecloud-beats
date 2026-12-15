@@ -957,6 +957,19 @@ void CloudSession::LoadGenerationModels()
     });
     m_genModelJobs.Post([this] {
         auto r = m_client->GenerationModels();
+        // development aid: the list from a file (GET /v1/generation-models as JSON), for models the
+        // server doesn't offer yet
+        if (const char* file = std::getenv("SCBEATS_GEN_MODELS_FILE"); file && *file)
+        {
+            std::ifstream in(sc::PathFromUtf8(file), std::ios::binary);
+            const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+            if (j.is_object() && j.contains("data") && j["data"].is_array())
+            {
+                std::vector<sc::GenerationModel> models;
+                for (const auto& m : j["data"]) models.push_back(sc::ParseGenerationModel(m));
+                r = std::move(models);
+            }
+        }
         Update([&](View& v) {
             v.genModelsLoading = false;
             if (r)

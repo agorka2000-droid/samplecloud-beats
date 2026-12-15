@@ -2409,6 +2409,7 @@ struct GenRecipe
     int bars;           ///< loop models
     int note;           ///< -1: no note
     const char* lyrics;
+    const char* params = nullptr; ///< the model's own parameters, JSON: {"delivery": "shout"}
 };
 const GenRecipe kGenRecipes[] = {
     {"bass note", "sa3-sfx", "Deep electric bass guitar, one sustained note {note}, clean, dry, no reverb", 2.0f, 0, 36, nullptr},
@@ -2417,8 +2418,43 @@ const GenRecipe kGenRecipes[] = {
     {"vocal hook", "ace-vocal", "Soulful female R&B vocal hook, intimate, dry, no instruments", 10.0f, 0, -1, "Hold me close tonight\nOoh, don't let go"},
     {"sax lick", "ace-music", "Solo tenor saxophone lick, jazzy, expressive, dry, no accompaniment", 10.0f, 0, -1, nullptr},
     {"drum loop", "sa3-loop", "Dusty boom bap drum loop, punchy kick, crisp snare, swung hats", 0.0f, 2, -1, nullptr},
+    {"MC shout", "tts-voice", "Big up the whole crew!", 0.0f, 0, -1, nullptr, R"({"voice": "marcus", "delivery": "shout"})"},
+    {"whisper", "tts-voice", "Can you feel it?", 0.0f, 0, -1, nullptr, R"({"voice": "nadia", "delivery": "whisper"})"},
 };
 constexpr int kGenRecipeCount = int(sizeof kGenRecipes / sizeof kGenRecipes[0]);
+
+/// Parameters the panel draws its own way (the prompt box, lyrics, tempo, key, length, seed);
+/// anything else a model lists gets a field of its own (DrawGenParams).
+bool GenFixedParam(const std::string& name)
+{
+    static const char* const fixed[] = {"prompt", "seconds", "bpm", "bars", "key", "time_signature", "lyrics", "seed"};
+    for (const char* f : fixed)
+        if (name == f) return true;
+    return name.rfind("zones", 0) == 0; // instruments are for SampleCloud Player
+}
+
+/// Characters in UTF-8 text, as the server counts them (a Russian letter is one, not two bytes)
+size_t Utf8Length(const std::string& s)
+{
+    size_t n = 0;
+    for (unsigned char c : s) n += (c & 0xC0) != 0x80 ? 1 : 0;
+    return n;
+}
+
+/// A value as a field shows it
+std::string GenValueText(const samplecloud::GenerationParam& p, const nlohmann::json& value)
+{
+    if (value.is_null()) return p.type == "number" ? "auto" : "";
+    if (value.is_string())
+    {
+        const std::string s = value.get<std::string>();
+        if (const auto* o = p.Option(s)) return o->label;
+        return s;
+    }
+    if (value.is_boolean()) return value.get<bool>() ? "on" : "off";
+    if (value.is_number()) return Fmt("%g", value.get<double>()) + (p.unit.empty() || p.unit == "midi" ? "" : " " + p.unit);
+    return value.dump();
+}
 
 const samplecloud::GenerationModel* FindModel(const CloudSession::View& v, const std::string& id)
 {
@@ -2455,6 +2491,131 @@ void EditorUi::ApplyGenRecipe(int recipe)
     if (r.bars > 0) m_genBars = r.bars;
     if (r.note >= 0) m_genNote = r.note;
     if (r.lyrics) std::snprintf(m_genLyrics, sizeof m_genLyrics, "%s", r.lyrics);
+    if (r.params)
+    {
+        const nlohmann::json values = nlohmann::json::parse(r.params, nullptr, false);
+        if (values.is_object())
+            for (const auto& [name, value] : values.items()) m_genValues[r.model][name] = value;
+    }
+}
+
+nlohmann::json EditorUi::GenValue(const samplecloud::GenerationModel& model, const samplecloud::GenerationParam& p) const
+{
+    if (const auto m = m_genValues.find(model.id); m != m_genValues.end())
+        if (const auto it = m->second.find(p.name); it != m->second.end())
+        {
+            // a choice the server no longer offers (a voice taken away): its default
+            if (p.type != "choice" || (it->second.is_string() && p.Option(it->second.get<std::string>()))) return it->second;
+        }
+    return p.defaultValue;
+}
+
+void EditorUi::DrawGenParams(const CloudSession::View& v, const samplecloud::GenerationModel& model, float x, float& cy, float w)
+{
+    std::vector<const samplecloud::GenerationParam*> own;
+    for (const auto& p : model.params)
+        if (!GenFixedParam(p.name)) own.push_back(&p);
+    if (own.empty()) return;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float rowH = PX(26), gap = PX(4);
+    // up to three on a row
+    const int perRow = std::min(3, int(own.size()));
+    const float cw = (w - gap * float(perRow - 1)) / float(perRow);
+    for (size_t i = 0; i < own.size(); ++i)
+    {
+        const auto& p = *own[i];
+        const float cx = x + float(int(i) % perRow) * (cw + gap);
+        if (i > 0 && int(i) % perRow == 0) cy += rowH + gap;
+        ImGui::PushID(p.name.c_str());
+        nlohmann::json value = GenValue(model, p);
+        auto set = [&](nlohmann::json nv) { m_genValues[model.id][p.name] = std::move(nv); };
+        const std::string tip = p.description.empty() ? p.label : p.label + ": " + p.description;
+        ImGui::SetCursorScreenPos(ImVec2(cx, cy));
+        if (p.type == "choice")
+        {
+            const std::string cur = value.is_string() ? value.get<std::string>() : std::string();
+            const auto* curOpt = p.Option(cur);
+            // a voice can be listened to: a play button at the right of its field
+            const bool previews = curOpt && !curOpt->previewUrl.empty();
+            const float playW = previews ? rowH : 0;
+            ImGui::SetNextItemWidth(cw - playW - (previews ? PX(2) : 0));
+            const std::string shown = curOpt ? curOpt->label : cur.empty() ? p.label : cur;
+            if (ImGui::BeginCombo("##choice", shown.c_str(), ImGuiComboFlags_HeightLarge))
+            {
+                for (const auto& o : p.options)
+                {
+                    if (ImGui::Selectable(o.label.c_str(), o.value == cur)) set(o.value);
+                    if (!o.description.empty()) ImGui::SetItemTooltip("%s", o.description.c_str());
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("%s", (curOpt && !curOpt->description.empty() ? p.label + ": " + curOpt->label + ", " + curOpt->description : tip).c_str());
+            if (previews)
+            {
+                // the clip's file name is its id in the preview cache ("marcus-52f53169")
+                std::string id = curOpt->previewUrl.substr(curOpt->previewUrl.find_last_of('/') + 1);
+                id = "param-" + id.substr(0, id.find('.'));
+                const float bx = cx + cw - playW;
+                ImGui::SetCursorScreenPos(ImVec2(bx, cy));
+                const bool playing = v.previewId == id;
+                if (ImGui::InvisibleButton("##listen", ImVec2(playW, rowH)))
+                {
+                    if (playing)
+                        m_plugin.StopAudition();
+                    else
+                        m_plugin.Audition(id, curOpt->previewUrl);
+                }
+                const bool hov = ImGui::IsItemHovered();
+                ImGui::SetItemTooltip("Listen to %s", curOpt->label.c_str());
+                const ImVec2 c(bx + playW * 0.5f, cy + rowH * 0.5f);
+                dl->AddCircle(c, PX(9), Col(playing && !v.previewLoading ? kAccent : hov ? 0x6c727a : 0x4a5057), 24, PX(1.5f));
+                if (playing && v.previewLoading) LoadingArc(dl, c.x, c.y);
+                if (playing)
+                    dl->AddRectFilled(ImVec2(c.x - PX(3), c.y - PX(3)), ImVec2(c.x + PX(3), c.y + PX(3)), Col(kAccent));
+                else
+                    dl->AddTriangleFilled(ImVec2(c.x - PX(2.5f), c.y - PX(4.5f)), ImVec2(c.x - PX(2.5f), c.y + PX(4.5f)), ImVec2(c.x + PX(4.5f), c.y),
+                                          Col(hov ? kTextColor : 0xaab0b7));
+            }
+        }
+        else if (p.type == "toggle")
+        {
+            bool on = value.is_boolean() && value.get<bool>();
+            if (ImGui::Checkbox(p.label.c_str(), &on)) set(on);
+            ImGui::SetItemTooltip("%s", tip.c_str());
+        }
+        else if (p.type == "number")
+        {
+            const double lo = p.min.value_or(0), hi = p.max.value_or(lo + 100);
+            const bool whole = p.step && std::fabs(*p.step - std::round(*p.step)) < 1e-9;
+            float f = float(value.is_number() ? value.get<double>() : lo);
+            ImGui::SetNextItemWidth(cw);
+            const std::string fmt = p.label + ": " + (value.is_null() ? std::string("auto") : whole ? "%.0f" : "%.2f") + (p.unit.empty() || p.unit == "midi" ? "" : " " + p.unit);
+            if (ImGui::DragFloat("##num", &f, float(p.step.value_or((hi - lo) / 100)), float(lo), float(hi), fmt.c_str(), ImGuiSliderFlags_AlwaysClamp))
+                set(whole ? nlohmann::json(std::llround(f)) : nlohmann::json(double(f)));
+            if (!p.required && !value.is_null() && ImGui::IsItemClicked(ImGuiMouseButton_Right)) set(nullptr);
+            ImGui::SetItemTooltip("%s%s", tip.c_str(), p.required ? "" : "\nRight-click: back to auto");
+        }
+        else // text, and a type this version doesn't know
+        {
+            char buf[256] = {};
+            const std::string s = value.is_string() ? value.get<std::string>() : value.is_null() ? std::string() : value.dump();
+            std::snprintf(buf, sizeof buf, "%s", s.c_str());
+            ImGui::SetNextItemWidth(cw);
+            if (ImGui::InputTextWithHint("##text", p.label.c_str(), buf, sizeof buf))
+            {
+                if (p.type == "text" || p.type.empty())
+                    set(std::string(buf));
+                else // unknown: JSON if it reads as JSON, else a string
+                {
+                    nlohmann::json j = nlohmann::json::parse(buf, nullptr, false);
+                    set(j.is_discarded() ? nlohmann::json(std::string(buf)) : j);
+                }
+            }
+            ImGui::SetItemTooltip("%s", tip.c_str());
+        }
+        ImGui::PopID();
+    }
+    cy += rowH + gap;
 }
 
 void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float w, float h)
@@ -2522,11 +2683,16 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
                                       ImGuiInputTextFlags_CallbackEdit | ImGuiInputTextFlags_CallbackAlways, WrapCallback, &wrapW))
             m_genRecipe = -1;
     }
+    const samplecloud::GenerationParam* promptParam = model ? model->Param("prompt") : nullptr;
     if (m_genPrompt[0] == 0)
-        dl->AddText(m_fontRegular, m_fontRegular->FontSize, ImVec2(x + PX(8), cy + PX(5)), Col(kDimColor),
-                    model && !model->examples.empty() ? ("e.g. " + model->examples.front()).substr(0, 60).c_str() : "Describe any sound you want, in English");
+    {
+        // "Text to say, e.g. Big up the whole crew!" where the model names its prompt
+        std::string hint = model && !model->examples.empty() ? "e.g. " + model->examples.front() : "Describe any sound you want, in English";
+        if (promptParam && !promptParam->label.empty() && model && !model->examples.empty()) hint = promptParam->label + ", " + hint;
+        TextClipped(m_fontRegular, x + PX(8), cy + PX(5), w - PX(16), kDimColor, hint);
+    }
     cy += promptH + PX(4);
-    if (model && model->lyrics)
+    if (model && model->Takes("lyrics"))
     {
         ImGui::SetCursorScreenPos(ImVec2(x, cy));
         ImGui::InputTextMultiline("##genlyrics", m_genLyrics, sizeof m_genLyrics, ImVec2(w, lyricsH));
@@ -2560,6 +2726,8 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         };
         for (int i = 0; i < kGenRecipeCount; ++i)
         {
+            // one for a model the server doesn't offer (the Voice model before it is turned on)
+            if (!v.genModels.empty() && !FindModel(v, kGenRecipes[i].model)) continue;
             ImGui::PushID(i);
             if (chip("##idea", kGenRecipes[i].name, m_genRecipe == i)) ApplyGenRecipe(i);
             ImGui::SetItemTooltip("%s", kGenRecipes[i].prompt);
@@ -2587,11 +2755,19 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         cy += chipH + PX(6);
     }
 
+    // the model's own parameters (the Voice model's voice, delivery and language)
+    if (model) DrawGenParams(v, *model, x, cy, w);
+
     // its settings, on one row
+    const bool loopModel = model && (model->loop || (!model->params.empty() && model->Takes("bars")));
+    const bool takesSeconds = model && !loopModel && model->Takes("seconds");
+    if (model && (std::strstr(m_genPrompt, "{note}") || model->Takes("bpm") || model->Takes("key") || loopModel || takesSeconds))
     {
         const bool hasNote = std::strstr(m_genPrompt, "{note}") != nullptr;
-        const bool tempo = model && (model->music || model->loop);
-        const int cells = (hasNote ? 1 : 0) + (tempo ? 1 : 0) + (model && model->music ? 1 : 0) + 1;
+        const bool tempo = model->Takes("bpm");
+        const bool key = model->Takes("key");
+        const bool length = loopModel || takesSeconds;
+        const int cells = std::max(1, (hasNote ? 1 : 0) + (tempo ? 1 : 0) + (key ? 1 : 0) + (length ? 1 : 0));
         const float cw = (w - PX(4) * float(cells - 1)) / float(cells);
         float cx = x;
         if (hasNote)
@@ -2619,7 +2795,7 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
             ImGui::SetItemTooltip("The tempo of the plugin (Host, or the BPM at the top); change it there");
             cx += cw + PX(4);
         }
-        if (model && model->music)
+        if (key)
         {
             ImGui::SetCursorScreenPos(ImVec2(cx, cy));
             ImGui::SetNextItemWidth(cw);
@@ -2633,7 +2809,7 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
         }
         ImGui::SetCursorScreenPos(ImVec2(cx, cy));
         ImGui::SetNextItemWidth(x + w - cx);
-        if (model && model->loop)
+        if (loopModel)
         {
             static const int bars[] = {1, 2, 4};
             static const char* const labels[] = {"1 bar", "2 bars", "4 bars"};
@@ -2643,7 +2819,7 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
             const int pick = Segmented("genbars", labels, 3, cur, cx, cy, x + w - cx, PX(26));
             if (pick >= 0) m_genBars = bars[pick];
         }
-        else if (model)
+        else if (takesSeconds)
         {
             const std::vector<float> opts = GenSecondsOptions(*model);
             std::vector<std::string> names;
@@ -2668,34 +2844,59 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
             ImGui::SetTooltip("How many takes one Generate makes: x3 makes three different sounds from the same prompt.\n"
                               "Each take counts as one generation of the day.");
         const std::string prompt = ReplaceAll(ReplaceAll(m_genPrompt, "\n", " "), "{note}", NoteName(m_genNote));
-        const bool lyricsOk = !(model && model->lyrics) || m_genLyrics[0] != 0;
+        const bool lyricsOk = !(model && model->Takes("lyrics")) || m_genLyrics[0] != 0;
         const bool room = v.genUsage.maxPending <= 0 || v.genUsage.pending + m_genCount <= v.genUsage.maxPending;
-        const bool can = model && prompt.size() >= 3 && lyricsOk && !v.genStarting && room;
+        // the prompt's length as the model takes it (the Voice model: 1..200 characters)
+        const size_t minPrompt = promptParam && promptParam->minLength > 0 ? size_t(promptParam->minLength) : 3;
+        const size_t maxPrompt = promptParam && promptParam->maxLength > 0 ? size_t(promptParam->maxLength) : 300;
+        // the model's own parameters: a required one must have a value
+        nlohmann::json extra = nlohmann::json::object();
+        std::string missing;
+        if (model)
+            for (const auto& p : model->params)
+            {
+                if (GenFixedParam(p.name)) continue;
+                const nlohmann::json value = GenValue(*model, p);
+                const bool empty = value.is_null() || (value.is_string() && value.get<std::string>().empty());
+                if (!empty)
+                    extra[p.name] = value;
+                else if (p.required && missing.empty())
+                    missing = p.label;
+            }
+        const size_t promptChars = Utf8Length(prompt);
+        const bool tooLong = promptChars > maxPrompt;
+        const bool can = model && promptChars >= minPrompt && !tooLong && lyricsOk && missing.empty() && !v.genStarting && room;
         if (Button("generate", v.genStarting ? "Starting..." : "Generate", x + PX(102), cy, w - PX(102), PX(30), true, can))
         {
             for (int i = 0; i < m_genCount; ++i)
             {
                 samplecloud::GenerationRequest rq;
                 rq.model = model->id;
-                rq.prompt = prompt.substr(0, 300);
-                if (model->loop)
+                rq.prompt = prompt;
+                if (loopModel)
                     rq.bars = m_genBars;
                 else
                 {
                     const std::vector<float> opts = GenSecondsOptions(*model);
                     rq.seconds = opts[size_t(GenSecondsPick(opts, m_genSeconds > 0 ? m_genSeconds : float(model->defaultSeconds)))];
                 }
-                if (model->music || model->loop) rq.bpm = GenBpm();
-                if (model->music && m_genKey >= 0)
+                if (model->Takes("bpm")) rq.bpm = GenBpm();
+                if (model->Takes("key") && m_genKey >= 0)
                 {
                     rq.keyTonic = kKeyTonics[m_genKey % 12];
                     rq.keyScale = m_genKey >= 12 ? "minor" : "major";
                 }
-                if (model->lyrics) rq.lyrics = m_genLyrics;
+                if (model->Takes("lyrics")) rq.lyrics = m_genLyrics;
+                rq.extra = extra;
                 cloud.Generate(rq);
             }
         }
-        if (!room) ImGui::SetItemTooltip("%d are being made; wait for one to finish", v.genUsage.pending);
+        if (!room)
+            ImGui::SetItemTooltip("%d are being made; wait for one to finish", v.genUsage.pending);
+        else if (tooLong)
+            ImGui::SetItemTooltip("%s takes up to %d characters; this is %d", model->label.c_str(), int(maxPrompt), int(promptChars));
+        else if (!missing.empty())
+            ImGui::SetItemTooltip("Pick the %s first", missing.c_str());
         cy += PX(30) + PX(6);
     }
 
@@ -2755,7 +2956,18 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
             // packs stay on the site: the sound's page has Add to pack
             const std::string own = g.assetId.empty() ? g.privateAssetId : g.assetId;
             if (done && !own.empty() && ImGui::Selectable("Add to a pack on sample.cloud...")) platform::OpenUrl(CloudSession::SoundPageUrl(own).c_str());
-            if (!g.prompt.empty() && ImGui::Selectable("Use this prompt")) std::snprintf(m_genPrompt, sizeof m_genPrompt, "%s", g.prompt.c_str());
+            if (!g.prompt.empty() && ImGui::Selectable("Use this prompt"))
+            {
+                std::snprintf(m_genPrompt, sizeof m_genPrompt, "%s", g.prompt.c_str());
+                // and the model's own choices it was made with (its voice, delivery, language)
+                if (const auto* gm = FindModel(v, g.model); gm && g.raw.contains("params") && g.raw["params"].is_object())
+                {
+                    m_genModel = gm->id;
+                    m_genRecipe = -1;
+                    for (const auto& p : gm->params)
+                        if (!GenFixedParam(p.name) && g.raw["params"].contains(p.name)) m_genValues[gm->id][p.name] = g.raw["params"][p.name];
+                }
+            }
             ImGui::Separator();
             if (ImGui::Selectable("Delete")) cloud.DeleteGeneration(g.id);
             ImGui::EndPopup();
@@ -2788,6 +3000,18 @@ void EditorUi::DrawGenerate(const CloudSession::View& v, float x, float y, float
             if (!sub.empty()) sub += "  ·  ";
             sub += s;
         };
+        // the model's own choices it was made with: "Marcus, Shout"
+        if (const auto* gm = FindModel(v, g.model); gm && g.raw.contains("params") && g.raw["params"].is_object())
+        {
+            std::string own;
+            for (const auto& p : gm->params)
+            {
+                if (GenFixedParam(p.name) || p.type != "choice" || !g.raw["params"].contains(p.name)) continue;
+                const std::string text = GenValueText(p, g.raw["params"][p.name]);
+                if (!text.empty()) own += (own.empty() ? "" : ", ") + text;
+            }
+            add(own);
+        }
         if (done)
         {
             if (g.bars > 0) add(std::to_string(g.bpm) + " BPM, " + std::to_string(g.bars) + (g.bars == 1 ? " bar" : " bars"));

@@ -80,6 +80,11 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   double-click or drag) as your own unlisted sound on sample.cloud, so a saved kit keeps it; its
   page on sample.cloud puts it into your packs. Free with an account within a daily limit; it needs
   a confirmed email.
+- **Voice:** the Voice model says a phrase you type (an MC shout, an ad-lib, a whispered hook) in a
+  synthetic voice: pick the voice (the play button beside it lets you hear it), how it is said
+  (whisper, spoken, shout) and the language, up to 200 characters. Ideas: MC shout, whisper. The
+  fields come from the model's parameter list on sample.cloud, so new voices and options show up
+  without an update of the plugin; "Use this prompt" on a made sound brings its voice back too.
 - **Your own files:** drop WAV, AIFF, FLAC, MP3 or Ogg files onto a pad (several fill the pads after
   it), or load them from the pad's menu.
 - **Kits on sample.cloud:** signed in, **Save** keeps the kit in your account (private, unlisted
