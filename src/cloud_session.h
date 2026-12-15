@@ -203,6 +203,7 @@ public:
             Kit,     ///< a kit opened
             KitSaved,
             Generated, ///< a generation ready for a pad: assetId and info go on pad
+            Info,      ///< a sound's tempo and key, asked for again: info.bpm, info.key
         } type;
         std::string assetId;
         AudioPtr audio;

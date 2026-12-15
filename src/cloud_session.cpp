@@ -726,7 +726,19 @@ void CloudSession::RequestSound(const std::string& assetId, const SoundInfo& inf
         m_requested.insert(assetId);
     }
     SetSound(assetId, SoundState::Loading, "Loading...");
-    m_soundJobs.Post([this, assetId, info] { LoadSoundNow(assetId, info, false); });
+    m_soundJobs.Post([this, assetId, info] {
+        // a loop put on a pad before 0.3.15 kept no tempo (the API had moved it to music.tempo): ask for it again
+        if (info.sampleType == "loop" && info.bpm <= 0 && assetId.rfind("ast_", 0) == 0 && !m_stopping)
+            if (auto a = m_client->GetAsset(assetId); a && a->bpm > 0)
+            {
+                Result r{Result::Type::Info};
+                r.assetId = assetId;
+                r.info.bpm = a->bpm;
+                r.info.key = a->key;
+                Post(std::move(r));
+            }
+        LoadSoundNow(assetId, info, false);
+    });
 }
 
 void CloudSession::RequestLocalFile(const std::string& assetId)

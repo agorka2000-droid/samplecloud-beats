@@ -309,6 +309,53 @@ int PreviewChecks(CloudSession& s)
     return g_failed ? 1 : 0;
 }
 
+/// Loops come with their tempo, and a pad that kept none (before 0.3.15) gets it from the API. Needs no account.
+int TempoChecks(CloudSession& s)
+{
+    sc::ClientConfig cfg;
+    if (const char* api = std::getenv("SAMPLECLOUD_API"); api && *api) cfg.apiBase = api;
+    cfg.userAgent = "SampleCloudBeats-check";
+    cfg.tokenStore = sc::MakeMemoryTokenStore();
+    sc::Client anon(cfg);
+    sc::AssetQuery q;
+    q.kind = "sample";
+    q.sampleType = "loop";
+    q.webAudioOnly = true;
+    q.limit = 30;
+    auto found = anon.SearchAssets(q);
+    Check(found && !found->items.empty(), "tempo: a search for loops");
+    if (!found) return 1;
+    const sc::Asset* loop = nullptr;
+    int withTempo = 0, withKey = 0;
+    for (const auto& a : found->items)
+    {
+        withTempo += a.bpm > 0;
+        withKey += !a.key.empty();
+        if (!loop && a.bpm > 0) loop = &a;
+    }
+    Check(withTempo > 0, "tempo: loops found come with their BPM (" + std::to_string(withTempo) + " of " + std::to_string(found->items.size()) + ")");
+    std::printf("      keys: %d of %zu\n", withKey, found->items.size());
+    for (const auto& a : found->items)
+        if (!a.key.empty())
+        {
+            const bool ok = a.key.size() <= 3 && a.key[0] >= 'A' && a.key[0] <= 'G';
+            Check(ok, "tempo: a key reads as a name: " + a.key);
+            break;
+        }
+    if (!loop) return 1;
+    std::printf("      %s: %.1f BPM, %s\n", loop->title.c_str(), loop->bpm, loop->key.c_str());
+
+    scbeats::SoundInfo old; // what a pad kept before 0.3.15
+    old.title = loop->title;
+    old.sampleType = "loop";
+    old.audioUrl = loop->webAudioUrl;
+    s.RequestSound(loop->id, old);
+    auto r = WaitResult(s, CloudSession::Result::Type::Info, 60);
+    Check(r && r->assetId == loop->id && std::fabs(r->info.bpm - loop->bpm) < 0.01,
+          "tempo: a pad's loop kept without its tempo gets it again" + (r ? " (" + std::to_string(r->info.bpm).substr(0, 5) + " BPM)" : std::string()));
+    return g_failed ? 1 : 0;
+}
+
 int MarkChecks(CloudSession& s)
 {
     Check(WaitFor(s, [](const CloudSession::View& v) { return v.marksLoaded || !v.markError.empty(); }, 60), "marks: favorites and votes load");
@@ -370,6 +417,8 @@ int main(int argc, char** argv)
     bool signIn = false;
     for (int i = 1; i < argc; ++i) signIn = signIn || std::strcmp(argv[i], "--sign-in") == 0;
     CloudSession s([] {});
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--tempo") == 0) return TempoChecks(s);
     WaitFor(s, [](const CloudSession::View& v) { return v.account != CloudSession::Account::Checking; }, 30);
     if (!s.SignedIn() || signIn) // --sign-in: again, also over a session (one with more permissions)
     {

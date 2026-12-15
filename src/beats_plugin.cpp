@@ -847,6 +847,14 @@ void BeatsPlugin::OnMainThread()
                     m_engine.PlayAudition(m_auditionSerial); // after the program with it (queued behind Publish)
                 }
                 break;
+            case CloudSession::Result::Type::Info:
+                if (auto it = m_info.find(r.assetId); it != m_info.end())
+                {
+                    it->second.bpm = r.info.bpm;
+                    if (it->second.key.empty()) it->second.key = r.info.key;
+                    rebuild = true;
+                }
+                break;
             case CloudSession::Result::Type::Generated:
                 // a sound the user generated, onto the pad it was sent to
                 m_sounds.erase(r.assetId);
