@@ -11,6 +11,7 @@
 
 #include <array>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -134,6 +135,17 @@ private:
 
     View m_view = View::Pads;
     Pick m_pick = Pick::None;
+
+    // a sound dragged out of the window into another program
+    CloudSession::ExportRequest ExportFor(const samplecloud::Asset& a) const;
+    std::string DragOutStatus(const CloudSession::View& v, const std::string& key, bool* ready) const;
+    void DrawDragOutSettings();
+    std::string m_dragOutKey;     ///< the file the sound being dragged becomes
+    std::string m_dragOutPath;    ///< ready, the pointer left the window: dragged out after the frame
+    bool m_draggingOut = false;   ///< the system's drag runs
+    std::string m_draggedOut;     ///< the last file dragged out, and when it ended
+    double m_draggedOutAt = -100;
+    std::shared_ptr<int> m_alive = std::make_shared<int>(0); ///< for the end of a drag that outlives the editor
     int m_pickPad = 0;
 
     // pads

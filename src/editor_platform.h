@@ -2,6 +2,7 @@
 // OS services the editor needs. One implementation per platform (win32/editor_platform_win32.cpp,
 // mac/editor_platform_mac.mm; editor_none.cpp on Linux for now).
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,5 +19,11 @@ bool OpenFolder(const std::string& utf8Path);
 
 /// Opens a URL in the default browser.
 void OpenUrl(const char* url);
+
+/// Drags a file out of the editor into another program (a track in a DAW, a folder), while the left
+/// button is held. nativeView: the editor's HWND / NSView*. Windows: returns when it was let go
+/// (the system's drag loop); macOS: returns at once. `ended` runs on the main thread when the drag is
+/// over, unless it could not start (false).
+bool DragFileOut(void* nativeView, const std::string& utf8Path, std::function<void()> ended);
 
 } // namespace scbeats::platform

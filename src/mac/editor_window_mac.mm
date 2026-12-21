@@ -9,6 +9,7 @@
 // Sizes from CLAP are logical points on macOS. The UI is laid out in points (scale 1); Retina comes
 // from the backing scale: the drawable is in pixels and the fonts are rasterized at that density.
 
+#include "../editor_platform.h"
 #include "../editor_ui.h"
 #include "../editor_window.h"
 #include "../beats_plugin.h"
@@ -26,6 +27,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -48,7 +50,7 @@ namespace scbeats
 class EditorWindowMac;
 }
 
-@interface SCBEditorView : NSView <NSTextInputClient, NSDraggingDestination>
+@interface SCBEditorView : NSView <NSTextInputClient, NSDraggingDestination, NSDraggingSource>
 {
 @public
     scbeats::EditorWindowMac* owner; ///< cleared by the owner before it goes away
@@ -543,6 +545,8 @@ using scbeats::ContextScope;
 @implementation SCBEditorView
 {
     NSTrackingArea* _tracking;
+    NSEvent* _lastMouseEvent;          ///< the last left-button down or drag: a drag out starts from it
+    std::function<void()> _dragEnded; ///< a drag out of the view, when it is over
 }
 
 - (instancetype)initWithFrame:(NSRect)frame device:(id<MTLDevice>)device framebufferOnly:(BOOL)framebufferOnly
@@ -626,14 +630,22 @@ using scbeats::ContextScope;
     [self mousePosition:event io:io];
 }
 
-- (void)mouseDown:(NSEvent*)event { [self mouseButton:event down:true]; }
+- (void)mouseDown:(NSEvent*)event
+{
+    _lastMouseEvent = event;
+    [self mouseButton:event down:true];
+}
 - (void)mouseUp:(NSEvent*)event { [self mouseButton:event down:false]; }
 - (void)rightMouseDown:(NSEvent*)event { [self mouseButton:event down:true]; }
 - (void)rightMouseUp:(NSEvent*)event { [self mouseButton:event down:false]; }
 - (void)otherMouseDown:(NSEvent*)event { [self mouseButton:event down:true]; }
 - (void)otherMouseUp:(NSEvent*)event { [self mouseButton:event down:false]; }
 - (void)mouseMoved:(NSEvent*)event { [self mouseMovedOrDragged:event]; }
-- (void)mouseDragged:(NSEvent*)event { [self mouseMovedOrDragged:event]; }
+- (void)mouseDragged:(NSEvent*)event
+{
+    _lastMouseEvent = event;
+    [self mouseMovedOrDragged:event];
+}
 - (void)rightMouseDragged:(NSEvent*)event { [self mouseMovedOrDragged:event]; }
 - (void)otherMouseDragged:(NSEvent*)event { [self mouseMovedOrDragged:event]; }
 - (void)mouseEntered:(NSEvent*)event { [self mouseMovedOrDragged:event]; }
@@ -830,6 +842,45 @@ using scbeats::ContextScope;
     return [self.window convertRectToScreen:inWindow];
 }
 
+// --- a file dragged out ---
+
+- (BOOL)dragFileOut:(NSString*)path ended:(std::function<void()>)ended
+{
+    NSEvent* event = _lastMouseEvent;
+    if (!event || ([NSEvent pressedMouseButtons] & 1) == 0) return NO;
+    NSURL* url = [NSURL fileURLWithPath:path];
+    NSDraggingItem* item = [[NSDraggingItem alloc] initWithPasteboardWriter:url];
+    const NSPoint p = [self convertPoint:[self.window mouseLocationOutsideOfEventStream] fromView:nil];
+    [item setDraggingFrame:NSMakeRect(p.x - 16, p.y - 16, 32, 32) contents:[[NSWorkspace sharedWorkspace] iconForFile:path]];
+    _dragEnded = std::move(ended);
+    NSDraggingSession* session = [self beginDraggingSessionWithItems:@[ item ] event:event source:self];
+    if (!session)
+    {
+        _dragEnded = nullptr;
+        return NO;
+    }
+    session.animatesToStartingPositionsOnCancelOrFail = YES;
+    return YES;
+}
+
+- (NSDragOperation)draggingSession:(NSDraggingSession*)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context
+{
+    return NSDragOperationCopy | NSDragOperationGeneric | NSDragOperationLink;
+}
+
+- (void)draggingSession:(NSDraggingSession*)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation
+{
+    // the button came up in another program: ImGui lets go of it too
+    auto ended = std::move(_dragEnded);
+    _dragEnded = nullptr;
+    if (owner && owner->Context())
+    {
+        ContextScope scope(owner->Context());
+        ImGui::GetIO().AddMouseButtonEvent(0, false);
+        if (ended) ended();
+    }
+}
+
 // --- file drop ---
 
 - (std::vector<std::string>)droppedPaths:(id<NSDraggingInfo>)info
@@ -871,5 +922,16 @@ std::unique_ptr<EditorWindow> EditorWindow::Create(BeatsPlugin& plugin, uint32_t
 {
     return std::make_unique<EditorWindowMac>(plugin, width, height, scale);
 }
+
+namespace platform
+{
+bool DragFileOut(void* nativeView, const std::string& utf8Path, std::function<void()> ended)
+{
+    SCBEditorView* view = (__bridge SCBEditorView*)nativeView;
+    NSString* path = [NSString stringWithUTF8String:utf8Path.c_str()];
+    if (!view || !path) return false;
+    return [view dragFileOut:path ended:std::move(ended)];
+}
+} // namespace platform
 
 } // namespace scbeats

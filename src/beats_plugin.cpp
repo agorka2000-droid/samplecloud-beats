@@ -1,5 +1,7 @@
 #include "beats_plugin.h"
 
+#include <optional>
+
 #include "editor_window.h"
 #include "plugin_info.h"
 #include "stretch.h"
@@ -39,9 +41,8 @@ double LoadUiZoom()
     return g_uiZoom;
 }
 
-void SaveUiZoom(double zoom)
+void SaveSetting(const char* key, const json& value)
 {
-    g_uiZoom = zoom;
     std::error_code ec;
     const auto file = SettingsFile();
     std::filesystem::create_directories(file.parent_path(), ec);
@@ -51,8 +52,37 @@ void SaveUiZoom(double zoom)
         json old = json::parse(in, nullptr, false);
         if (old.is_object()) j = old;
     }
-    j["ui_size"] = zoom;
+    j[key] = value;
     std::ofstream(file, std::ios::binary | std::ios::trunc) << j.dump(2);
+}
+
+void SaveUiZoom(double zoom)
+{
+    g_uiZoom = zoom;
+    SaveSetting("ui_size", zoom);
+}
+
+std::optional<DragOutSettings> g_dragOut; // read once per process
+
+DragOutSettings LoadDragOut()
+{
+    if (g_dragOut) return *g_dragOut;
+    DragOutSettings d;
+    std::ifstream in(SettingsFile(), std::ios::binary);
+    if (in)
+    {
+        const json j = json::parse(in, nullptr, false);
+        if (j.is_object() && j.contains("drag_out") && j["drag_out"].is_object())
+        {
+            const json& o = j["drag_out"];
+            d.format.aiff = o.value("format", std::string("wav")) == "aiff";
+            const int bits = o.value("bits", 24);
+            d.format.bits = bits == 16 || (bits == 32 && !d.format.aiff) ? bits : 24;
+            d.loopsAtTempo = o.value("loops_at_tempo", true);
+        }
+    }
+    g_dragOut = d;
+    return d;
 }
 } // namespace
 
@@ -1254,6 +1284,14 @@ void BeatsPlugin::SetUiZoom(double zoom)
     m_uiZoom = zoom;
     SaveUiZoom(zoom);
     ApplyGuiScale();
+}
+
+DragOutSettings BeatsPlugin::DragOut() const { return LoadDragOut(); }
+
+void BeatsPlugin::SetDragOut(const DragOutSettings& d)
+{
+    g_dragOut = d;
+    SaveSetting("drag_out", json{{"format", d.format.aiff ? "aiff" : "wav"}, {"bits", d.format.bits}, {"loops_at_tempo", d.loopsAtTempo}});
 }
 
 void BeatsPlugin::OnSystemScale(double scale)

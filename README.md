@@ -63,6 +63,12 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   command-line client) plays from there; the original is downloaded into it only when a sound has
   no web copy. While sounds load, the status line says how many are still to come and a pad shows
   how much has come; one that fails says why, with Retry. One sign-in serves both plugins.
+- **Drag sounds into your DAW:** drag a sound from the browser out of the plugin's window onto a
+  track in Ableton Live (or any program that takes files, or a folder) on Windows and macOS. It
+  comes as a WAV (16-bit, 24-bit or 32-bit float) or AIFF (16 or 24-bit), set under **?**; a loop is
+  stretched to the tempo of the plugin (the host's with Host), so it fits the project's bars as it
+  is, or left as it is, with its tempo in the WAV's acid chunk. The files are kept in
+  `Beats/Dragged` beside the sample.cloud library, where projects go on reading them.
 - **Sized for your screen:** the editor follows the host's scale, or on Windows the monitor's DPI
   when the host gives none (and again when the window moves to another monitor). On top of that,
   *Interface size* in the ? window (100 % to 200 %) makes everything bigger, the same in every

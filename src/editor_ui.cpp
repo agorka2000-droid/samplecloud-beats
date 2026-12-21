@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 namespace scbeats
 {
@@ -152,6 +153,7 @@ EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), 
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "fx") == 0) m_view = View::Fx;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "upload") == 0) m_uploadAsk = true;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "favorites") == 0) m_filters.mine = 2;
+    if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "help") == 0) m_helpOpen = true;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "filter", 6) == 0)
     {
         m_showFilter = true;
@@ -683,6 +685,8 @@ void EditorUi::Tap()
 
 void EditorUi::OnFilesDropped(const std::vector<std::string>& paths, float x, float y)
 {
+    // the file just dragged out, let go over the plugin again: the sound stays where it was dragged from
+    if (paths.size() == 1 && paths[0] == m_draggedOut && (m_draggingOut || ImGui::GetTime() - m_draggedOutAt < 5)) return;
     if (paths.size() == 1 && EndsWith(paths[0], ".json"))
     {
         m_plugin.OpenKitFile(paths[0]);
@@ -700,6 +704,28 @@ void EditorUi::OnFilesDropped(const std::vector<std::string>& paths, float x, fl
 
 void EditorUi::RunDeferredActions()
 {
+    if (!m_dragOutPath.empty())
+    {
+        const std::string path = std::exchange(m_dragOutPath, {});
+        // ImGui's own drag ends here: the system's takes over, and the button comes up in another program
+        ImGui::ClearActiveID();
+        ImGui::ClearDragDrop();
+        m_dragOutKey.clear();
+        m_draggingOut = true;
+        m_draggedOut = path;
+        std::weak_ptr<int> alive = m_alive;
+        const bool started = platform::DragFileOut(m_native, path, [this, alive] {
+            if (alive.expired()) return;
+            m_draggingOut = false;
+            m_draggedOutAt = ImGui::GetCurrentContext() ? ImGui::GetTime() : 0;
+        });
+        if (!started)
+        {
+            m_draggingOut = false;
+            m_message = "Could not drag the file out. It is in " + CloudSession::ExportsFolder();
+            m_messageTime = ImGui::GetTime();
+        }
+    }
     const Pick pick = m_pick;
     m_pick = Pick::None;
     if (pick == Pick::AudioFiles)
@@ -798,8 +824,81 @@ void EditorUi::Frame()
     DrawKitsMenu(v);
     DrawHelp();
 
+    // a sound dragged out of the window: into another program once its file is there
+    if (const ImGuiPayload* pl = ImGui::GetDragDropPayload(); pl && pl->IsDataType("SCB_ASSET") && !m_dragOutKey.empty())
+    {
+        const ImVec2 mp = io.MousePos;
+        const bool outside = !ImGui::IsMousePosValid(&mp) || mp.x < 0 || mp.y < 0 || mp.x >= W || mp.y >= H;
+        const auto e = v.exports.find(m_dragOutKey);
+        if (outside && !m_draggingOut && e != v.exports.end() && e->second.ready) m_dragOutPath = e->second.path;
+    }
+    else if (!pl)
+        m_dragOutKey.clear();
+
     ImGui::End();
     m_v = nullptr;
+}
+
+CloudSession::ExportRequest EditorUi::ExportFor(const samplecloud::Asset& a) const
+{
+    const DragOutSettings d = m_plugin.DragOut();
+    CloudSession::ExportRequest r;
+    r.assetId = a.id;
+    r.info = InfoFrom(a);
+    r.format = d.format;
+    r.bpm = d.loopsAtTempo ? m_plugin.EffectiveBpm() : 0;
+    return r;
+}
+
+std::string EditorUi::DragOutStatus(const CloudSession::View& v, const std::string& key, bool* ready) const
+{
+    *ready = false;
+    const auto e = v.exports.find(key);
+    if (e == v.exports.end()) return "Preparing the file...";
+    if (e->second.failed) return e->second.message;
+    if (!e->second.ready) return e->second.message;
+    *ready = true;
+    const auto slash = e->second.path.find_last_of("/\\");
+    return e->second.path.substr(slash == std::string::npos ? 0 : slash + 1);
+}
+
+void EditorUi::DrawDragOutSettings()
+{
+    DragOutSettings d = m_plugin.DragOut();
+    bool changed = false;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Sounds dragged out:");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("WAV", !d.format.aiff) && d.format.aiff) d.format.aiff = false, changed = true;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("AIFF", d.format.aiff) && !d.format.aiff)
+    {
+        d.format.aiff = true;
+        if (d.format.bits == 32) d.format.bits = 24;
+        changed = true;
+    }
+    ImGui::SameLine(0, PX(18));
+    for (int bits : {16, 24, 32})
+    {
+        if (bits == 32 && d.format.aiff) continue;
+        if (ImGui::RadioButton(bits == 32 ? "32-bit float" : bits == 16 ? "16-bit" : "24-bit", d.format.bits == bits) && d.format.bits != bits)
+            d.format.bits = bits, changed = true;
+        ImGui::SameLine();
+    }
+    ImGui::NewLine();
+    const std::string tempo = "Loops at the tempo here (" + Fmt("%.1f", m_plugin.EffectiveBpm()) + " BPM)";
+    if (ImGui::Checkbox(tempo.c_str(), &d.loopsAtTempo)) changed = true;
+    ImGui::SetItemTooltip("On: a loop whose tempo is known is stretched to the tempo of the plugin (the host's with Host), "
+                          "so it fits the project's bars as it is. Off: the loop as it is; its tempo is in the file for DAWs that read it.");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Open the folder"))
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(samplecloud::PathFromUtf8(CloudSession::ExportsFolder()), ec);
+        platform::OpenFolder(CloudSession::ExportsFolder());
+    }
+    ImGui::SetItemTooltip("The files are kept there: a project that uses them goes on reading them from there.");
+    if (changed) m_plugin.SetDragOut(d);
 }
 
 void EditorUi::HandleKeys()
@@ -2248,11 +2347,24 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
         if (ImGui::BeginDragDropSource())
         {
             ImGui::SetDragDropPayload("SCB_ASSET", a.id.data(), a.id.size());
+            // its file for other programs, made while the pointer is still over the plugin
+            const CloudSession::ExportRequest rq = ExportFor(a);
+            const std::string key = CloudSession::ExportKey(rq);
+            if (key != m_dragOutKey)
+            {
+                m_dragOutKey = key;
+                m_plugin.Cloud().RequestExport(rq);
+            }
             ImGui::Text("%s", a.title.c_str());
-            ImGui::TextDisabled("Drop on a pad");
+            ImGui::TextDisabled("Drop on a pad, or out of the window into your DAW or a folder");
+            bool ready = false;
+            const std::string status = DragOutStatus(v, key, &ready);
+            const auto e = v.exports.find(key);
+            const bool failed = e != v.exports.end() && e->second.failed;
+            ImGui::TextColored(Col4(failed ? kRedColor : ready ? kAccent : 0x8a9099), "%s", status.c_str());
             ImGui::EndDragDropSource();
         }
-        ImGui::SetItemTooltip("Click to listen, double-click to put it on pad %s, or drag it onto a pad.", PadName(selPad).c_str());
+        ImGui::SetItemTooltip("Click to listen, double-click to put it on pad %s, or drag it onto a pad, or out into your DAW.", PadName(selPad).c_str());
         if (selected || hovered)
             cdl->AddRectFilled(rp, ImVec2(rp.x + rw, rp.y + rowH), Col(selected ? 0x1f3344 : 0x1d2023), PX(4));
         // play / stop sign
@@ -3475,12 +3587,15 @@ void EditorUi::DrawHelp()
             ImGui::SameLine();
             if (ImGui::RadioButton(kZoomNames[i], cur == i) && cur != i) m_plugin.SetUiZoom(kZooms[i]);
         }
+        DrawDragOutSettings();
         ImGui::Spacing();
     }
     Point("Play: click a pad (higher on the pad is louder), the keys Z X C V / A S D F / Q W E R / 1 2 3 4, or MIDI notes. "
                       "Bank A starts at note 36 (C2 here, C1 in some DAWs), the General MIDI kick; a note plays every pad set to it, in any bank.");
     Point("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "
                       "or drag it onto a pad. Drop audio files from your computer on a pad: several fill the pads after it.");
+    Point("Into your DAW: drag a sound from the browser out of the window, onto a track in Ableton Live or any program, or into a folder. "
+          "It comes as a WAV or AIFF file (set above); a loop at the tempo here, so it fits the bars.");
     Point("Favorites and votes (signed in): the heart saves a sound for you; the thumbs are a public like or dislike. "
                       "Above the list: All sounds, No dislikes (hides what you disliked) or only your Favorites.");
     Point("Pads: Alt-drag a pad onto another to move its sound (the two trade), Ctrl-drag (Cmd on a Mac) to copy it; "

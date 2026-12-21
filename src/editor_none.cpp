@@ -22,6 +22,7 @@ std::vector<std::string> PickFiles(void*, const std::string&, const std::string&
 }
 bool OpenFolder(const std::string&) { return false; }
 void OpenUrl(const char*) {}
+bool DragFileOut(void*, const std::string&, std::function<void()>) { return false; }
 } // namespace platform
 
 } // namespace scbeats

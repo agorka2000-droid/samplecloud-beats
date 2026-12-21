@@ -191,6 +191,15 @@ public:
         /// The session was signed in without the "generate" scope: sign in again to generate.
         bool genNeedsScope = false;
         std::string genFetchingId; ///< a generation getting onto a pad
+
+        // sounds written as files to drag into other programs, by ExportKey
+        struct Export
+        {
+            bool ready = false, failed = false;
+            std::string path;    ///< UTF-8, when ready
+            std::string message; ///< what it is doing, or why it failed
+        };
+        std::map<std::string, Export> exports;
     };
 
     /// Work done in the background, for the main thread.
@@ -282,6 +291,20 @@ public:
     void UseGeneration(const std::string& id, int pad);
     void ClearGenerationError();
 
+    /// A sound as a file for other programs (dragged out of the plugin): WAV or AIFF, a loop at a tempo.
+    struct ExportRequest
+    {
+        std::string assetId;
+        SoundInfo info;
+        FileFormat format;
+        double bpm = 0; ///< a loop with a known tempo is stretched to this one; 0 = as it is
+    };
+    static std::string ExportKey(const ExportRequest& r);
+    /// Writes the file in the background (once per key); View::exports[ExportKey] says when it is there.
+    void RequestExport(const ExportRequest& r);
+    /// Where those files are kept: a DAW goes on reading them from there.
+    static std::string ExportsFolder();
+
     std::vector<Result> TakeResults();
 
     static std::string SoundPageUrl(const std::string& assetId);
@@ -320,7 +343,7 @@ private:
 
     // Last members: destroyed (stopped and joined) first.
     LatestJobThread m_accountJobs, m_searchJobs, m_previewJobs, m_kitListJobs, m_genModelJobs, m_genPollJobs;
-    JobQueue m_soundJobs, m_kitJobs, m_genJobs, m_markJobs;
+    JobQueue m_soundJobs, m_kitJobs, m_genJobs, m_markJobs, m_exportJobs;
 };
 
 } // namespace scbeats

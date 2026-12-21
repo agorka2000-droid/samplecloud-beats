@@ -356,6 +356,74 @@ int TempoChecks(CloudSession& s)
     return g_failed ? 1 : 0;
 }
 
+/// Sounds written as files to drag into other programs: a loop as it is and at another tempo, WAV and AIFF.
+int ExportChecks(CloudSession& s)
+{
+    sc::ClientConfig cfg;
+    if (const char* api = std::getenv("SAMPLECLOUD_API"); api && *api) cfg.apiBase = api;
+    cfg.userAgent = "SampleCloudBeats-check";
+    cfg.tokenStore = sc::MakeMemoryTokenStore();
+    sc::Client anon(cfg);
+    sc::AssetQuery q;
+    q.kind = "sample";
+    q.sampleType = "loop";
+    q.webAudioOnly = true;
+    q.limit = 10;
+    auto found = anon.SearchAssets(q);
+    const sc::Asset* loop = nullptr;
+    if (found)
+        for (const auto& a : found->items)
+            if (a.bpm > 0 && !a.webAudioUrl.empty())
+            {
+                loop = &a;
+                break;
+            }
+    Check(loop != nullptr, "export: a loop with its tempo");
+    if (!loop) return 1;
+    auto run = [&](scbeats::FileFormat f, double bpm) {
+        CloudSession::ExportRequest r;
+        r.assetId = loop->id;
+        r.info.title = loop->title;
+        r.info.sampleType = "loop";
+        r.info.bpm = loop->bpm;
+        r.info.audioUrl = loop->webAudioUrl;
+        r.format = f;
+        r.bpm = bpm;
+        const std::string key = CloudSession::ExportKey(r);
+        s.RequestExport(r);
+        CloudSession::View::Export e;
+        WaitFor(s, [&](const CloudSession::View& v) {
+            auto it = v.exports.find(key);
+            if (it == v.exports.end()) return false;
+            e = it->second;
+            return e.ready || e.failed;
+        }, 120);
+        return e;
+    };
+    // as it is: same length, 24-bit WAV
+    auto e1 = run({false, 24}, 0);
+    Check(e1.ready, "export: the loop as a 24-bit WAV" + (e1.failed ? " - " + e1.message : ""));
+    std::string err;
+    auto a1 = e1.ready ? scbeats::DecodeAudioFile(e1.path, err) : nullptr;
+    Check(a1 && a1->Frames() > 0, "export: it decodes: " + e1.path);
+    // at another tempo: 2/3 of the tempo, 1.5x the length
+    const double to = std::round(loop->bpm * 2.0 / 3.0 * 10) / 10;
+    auto e2 = run({true, 16}, to);
+    Check(e2.ready, "export: at " + std::to_string(to).substr(0, 5) + " BPM as a 16-bit AIFF" + (e2.failed ? " - " + e2.message : ""));
+    auto a2 = e2.ready ? scbeats::DecodeAudioFile(e2.path, err) : nullptr;
+    if (a1 && a2)
+    {
+        const double ratio = a2->Seconds() / a1->Seconds();
+        Check(std::fabs(ratio - loop->bpm / to) < 0.02, "export: its length follows the tempo (" + std::to_string(ratio).substr(0, 5) + "x)");
+        Check(std::fabs(a2->sampleRate - a1->sampleRate) < 1, "export: the AIFF keeps the sample rate");
+    }
+    Check(e2.path.find(" BPM.aif") != std::string::npos, "export: the name says the tempo: " + e2.path);
+    // asked again: the same file, at once
+    auto e3 = run({false, 24}, 0);
+    Check(e3.ready && e3.path == e1.path, "export: asked again, the same file");
+    return g_failed ? 1 : 0;
+}
+
 int MarkChecks(CloudSession& s)
 {
     Check(WaitFor(s, [](const CloudSession::View& v) { return v.marksLoaded || !v.markError.empty(); }, 60), "marks: favorites and votes load");
@@ -419,6 +487,7 @@ int main(int argc, char** argv)
     CloudSession s([] {});
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--tempo") == 0) return TempoChecks(s);
+        else if (std::strcmp(argv[i], "--export") == 0) return ExportChecks(s);
     WaitFor(s, [](const CloudSession::View& v) { return v.account != CloudSession::Account::Checking; }, 30);
     if (!s.SignedIn() || signIn) // --sign-in: again, also over a session (one with more permissions)
     {

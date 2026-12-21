@@ -26,6 +26,13 @@
 namespace scbeats
 {
 
+/// How a sound dragged out of the plugin into another program is written.
+struct DragOutSettings
+{
+    FileFormat format;        ///< WAV 24-bit unless the user picks another
+    bool loopsAtTempo = true; ///< loops with a known tempo stretched to the plugin's (the host's) tempo
+};
+
 class EditorWindow;
 
 class BeatsPlugin
@@ -128,6 +135,9 @@ public:
     /// The user's interface size (1 = 100%), the same for every instance; kept between sessions.
     double UiZoom() const { return m_uiZoom; }
     void SetUiZoom(double zoom);
+    /// How sounds dragged out of the plugin are written; the same for every instance, kept between sessions.
+    DragOutSettings DragOut() const;
+    void SetDragOut(const DragOutSettings& d);
     /// The editor window found its monitor's scale (Windows: DPI / 96).
     void OnSystemScale(double scale);
     const clap_host* Host() const { return m_host; }

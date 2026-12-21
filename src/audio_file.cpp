@@ -26,6 +26,8 @@
 #undef R
 
 #include "audio_file.h"
+#include <filesystem>
+#include <cmath>
 
 #include <samplecloud/paths.h>
 
@@ -194,6 +196,140 @@ bool WriteWavFloat(const std::string& utf8Path, const AudioBuffer& buffer)
     for (uint32_t i = 0; i < frames; ++i)
         for (int c = 0; c < ch; ++c) f.write(reinterpret_cast<const char*>(&buffer.channels[size_t(c)][i]), 4);
     return bool(f);
+}
+
+
+namespace
+{
+/// The 80-bit extended float of an AIFF's sample rate.
+void Extended80(double v, unsigned char out[10])
+{
+    std::memset(out, 0, 10);
+    if (v <= 0) return;
+    int exp = 0;
+    double m = std::frexp(v, &exp); // v = m * 2^exp, 0.5 <= m < 1
+    const uint16_t e = uint16_t(exp - 1 + 16383);
+    out[0] = uint8_t(e >> 8);
+    out[1] = uint8_t(e);
+    const uint64_t mant = uint64_t(std::ldexp(m, 64)); // the leading 1 is explicit
+    for (int i = 0; i < 8; ++i) out[2 + i] = uint8_t(mant >> (56 - 8 * i));
+}
+
+int32_t ToInt(float x, int bits)
+{
+    const double v = std::clamp(double(x), -1.0, 1.0);
+    const double full = bits == 16 ? 32767.0 : 8388607.0;
+    return int32_t(std::lround(v * full));
+}
+} // namespace
+
+bool WriteAudioFile(const std::string& utf8Path, const AudioBuffer& buffer, const FileFormat& format, const LoopInfo& loop)
+{
+    const int ch = buffer.Channels();
+    if (ch == 0 || buffer.sampleRate <= 0) return false;
+    const bool isFloat = !format.aiff && format.bits == 32;
+    const int bits = isFloat ? 32 : (format.bits == 16 ? 16 : 24);
+    const int bytes = bits / 8;
+    const uint32_t frames = uint32_t(buffer.Frames());
+    const uint64_t dataBytes64 = uint64_t(frames) * uint64_t(ch) * uint64_t(bytes);
+    if (dataBytes64 > 0xFFFFFF00ull) return false;
+    const uint32_t dataBytes = uint32_t(dataBytes64);
+
+    std::string out;
+    out.reserve(size_t(dataBytes) + 128);
+    auto le = [&](uint64_t v, int n) {
+        for (int i = 0; i < n; ++i) out.push_back(char((v >> (8 * i)) & 0xFF));
+    };
+    auto be = [&](uint64_t v, int n) {
+        for (int i = n - 1; i >= 0; --i) out.push_back(char((v >> (8 * i)) & 0xFF));
+    };
+    auto sample = [&](float x, bool bigEndian) {
+        if (isFloat)
+        {
+            uint32_t u;
+            std::memcpy(&u, &x, 4);
+            le(u, 4);
+            return;
+        }
+        const uint32_t u = uint32_t(ToInt(x, bits));
+        bigEndian ? be(u, bytes) : le(u, bytes);
+    };
+
+    if (!format.aiff)
+    {
+        const bool acid = loop.bpm > 0 && loop.beats > 0;
+        out += "RIFF";
+        le(4 + 24 + (acid ? 8 + 24 : 0) + 8 + dataBytes + (dataBytes & 1), 4);
+        out += "WAVEfmt ";
+        le(16, 4);
+        le(isFloat ? 3 : 1, 2);
+        le(uint32_t(ch), 2);
+        le(uint32_t(std::lround(buffer.sampleRate)), 4);
+        le(uint32_t(std::lround(buffer.sampleRate)) * uint32_t(ch * bytes), 4);
+        le(uint32_t(ch * bytes), 2);
+        le(uint32_t(bits), 2);
+        if (acid)
+        {
+            // flags: stretch; root note C3 (60, not set); 4/4; the tempo
+            out += "acid";
+            le(24, 4);
+            le(0x04, 4);
+            le(60, 2);
+            le(0x8000, 2);
+            le(0, 4);
+            le(uint32_t(loop.beats), 4);
+            le(4, 2);
+            le(4, 2);
+            const float t = float(loop.bpm);
+            uint32_t u;
+            std::memcpy(&u, &t, 4);
+            le(u, 4);
+        }
+        out += "data";
+        le(dataBytes, 4);
+        for (uint32_t i = 0; i < frames; ++i)
+            for (int c = 0; c < ch; ++c) sample(buffer.channels[size_t(c)][i], false);
+        if (dataBytes & 1) out.push_back('\0');
+    }
+    else
+    {
+        out += "FORM";
+        be(4 + 8 + 18 + 8 + 8 + dataBytes + (dataBytes & 1), 4);
+        out += "AIFFCOMM";
+        be(18, 4);
+        be(uint32_t(ch), 2);
+        be(frames, 4);
+        be(uint32_t(bits), 2);
+        unsigned char rate[10];
+        Extended80(buffer.sampleRate, rate);
+        out.append(reinterpret_cast<const char*>(rate), 10);
+        out += "SSND";
+        be(8 + dataBytes, 4);
+        be(0, 4); // offset
+        be(0, 4); // block size
+        for (uint32_t i = 0; i < frames; ++i)
+            for (int c = 0; c < ch; ++c) sample(buffer.channels[size_t(c)][i], true);
+        if (dataBytes & 1) out.push_back('\0');
+    }
+
+    // written whole under another name first: a half-written file is never seen by the name
+    const auto path = samplecloud::PathFromUtf8(utf8Path);
+    auto tmp = path;
+    tmp += ".part";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write(out.data(), std::streamsize(out.size()));
+        if (!f) return false;
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec)
+    {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return true;
 }
 
 } // namespace scbeats

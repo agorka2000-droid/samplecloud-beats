@@ -1,8 +1,12 @@
 #include "cloud_session.h"
 
 #include "plugin_info.h"
+#include "stretch.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
 #include <chrono>
 #include <thread>
 #include <cctype>
@@ -261,6 +265,7 @@ CloudSession::~CloudSession()
 {
     m_cancelSignIn = true;
     m_stopping = true;
+    m_exportJobs.Stop();
     m_kitJobs.Stop();
     m_soundJobs.Stop();
     m_kitListJobs.Stop();
@@ -1167,6 +1172,126 @@ void CloudSession::PollGenerations()
 }
 
 // --- kits ----------------------------------------------------------------------------------------
+
+// --- files for other programs ---------------------------------------------------------------------
+
+namespace
+{
+/// A title as a file name on every system: no reserved characters, not too long, never empty.
+std::string FileNameFrom(const std::string& title, const std::string& fallback)
+{
+    std::string s;
+    for (unsigned char c : title)
+        s.push_back(c < 0x20 || std::strchr("<>:\"/\\|?*", int(c)) ? ' ' : char(c));
+    // collapse spaces, trim
+    std::string t;
+    for (char c : s)
+        if (!(c == ' ' && (t.empty() || t.back() == ' '))) t.push_back(c);
+    while (!t.empty() && (t.back() == ' ' || t.back() == '.')) t.pop_back();
+    if (t.size() > 90)
+    {
+        size_t n = 90;
+        while (n > 0 && (static_cast<unsigned char>(t[n]) & 0xC0) == 0x80) --n; // not inside a UTF-8 character
+        t.resize(n);
+        while (!t.empty() && (t.back() == ' ' || t.back() == '.')) t.pop_back();
+    }
+    return t.empty() ? fallback : t;
+}
+
+std::string BpmText(double bpm)
+{
+    char b[32];
+    std::snprintf(b, sizeof b, std::fabs(bpm - std::round(bpm)) < 0.05 ? "%.0f" : "%.1f", bpm);
+    return b;
+}
+
+bool Stretches(const CloudSession::ExportRequest& r)
+{
+    return r.info.sampleType == "loop" && r.info.bpm > 0 && r.bpm > 0 && std::fabs(r.info.bpm / r.bpm - 1.0) >= 0.0005;
+}
+} // namespace
+
+std::string CloudSession::ExportsFolder() { return sc::PathToUtf8(DataFolder() / "Dragged"); }
+
+std::string CloudSession::ExportKey(const ExportRequest& r)
+{
+    std::string k = r.assetId + "|" + (r.format.aiff ? "aif" : "wav") + std::to_string(r.format.bits);
+    if (Stretches(r)) k += "|" + BpmText(r.bpm);
+    return k;
+}
+
+void CloudSession::RequestExport(const ExportRequest& r)
+{
+    if (!SafeId(r.assetId)) return;
+    const std::string key = ExportKey(r);
+    bool start = false;
+    Update([&](View& v) {
+        auto it = v.exports.find(key);
+        if (it != v.exports.end() && !it->second.failed) return; // there, or on its way
+        v.exports[key] = View::Export{false, false, {}, "Preparing the file..."};
+        start = true;
+    });
+    if (!start) return;
+    m_exportJobs.Post([this, r, key] {
+        if (m_stopping) return;
+        auto set = [&](bool ready, bool failed, const std::string& path, const std::string& message) {
+            Update([&](View& v) { v.exports[key] = View::Export{ready, failed, path, message}; }); // the editor redraws on its own
+        };
+        const bool stretch = Stretches(r);
+        const bool aiff = r.format.aiff;
+        const int bits = aiff ? (r.format.bits == 16 ? 16 : 24) : (r.format.bits == 16 || r.format.bits == 32 ? r.format.bits : 24);
+        std::string name = FileNameFrom(r.info.title, r.assetId);
+        if (stretch) name += " - " + BpmText(r.bpm) + " BPM";
+        const fs::path folder = DataFolder() / "Dragged" / r.assetId /
+                                ((aiff ? "aif" : "wav") + std::to_string(bits) + (stretch ? "-" + BpmText(r.bpm) + "bpm" : std::string()));
+        const fs::path file = folder / (name + (aiff ? ".aif" : ".wav"));
+        std::error_code ec;
+        if (fs::is_regular_file(file, ec) && fs::file_size(file, ec) > 44) return set(true, false, sc::PathToUtf8(file), {});
+
+        // the sound: downloaded before, a generation of the user's, or the site's lossless web copy
+        std::optional<fs::path> src;
+        {
+            sc::LocalLibrary lib(sc::LocalLibrary::DefaultRoot(), m_client->ApiBase());
+            (void)lib.Load();
+            src = LibraryFile(lib, r.assetId);
+        }
+        if (!src)
+            if (const fs::path gen = DataFolder() / "cache" / "generated" / (r.assetId + ".wav"); fs::is_regular_file(gen, ec)) src = gen;
+        if (!src)
+        {
+            const fs::path web = DataFolder() / "cache" / "web" / (r.assetId + ".flac");
+            if (!fs::is_regular_file(web, ec))
+            {
+                if (r.info.audioUrl.empty()) return set(false, true, {}, "No file of this sound to download");
+                std::string err;
+                set(false, false, {}, "Downloading...");
+                if (!DownloadTo(r.info.audioUrl, web, err)) return set(false, true, {}, "Could not download: " + err);
+            }
+            src = web;
+        }
+        std::string err;
+        AudioPtr audio = DecodeAudioFile(sc::PathToUtf8(*src), err);
+        if (!audio) return set(false, true, {}, "Could not decode: " + err);
+        LoopInfo loop;
+        if (stretch)
+        {
+            set(false, false, {}, "Fitting it to " + BpmText(r.bpm) + " BPM...");
+            AudioPtr fitted = WsolaStretch(*audio, r.info.bpm / r.bpm);
+            if (!fitted) return set(false, true, {}, "Could not fit it to the tempo");
+            audio = fitted;
+            loop.bpm = r.bpm;
+        }
+        else if (r.info.sampleType == "loop" && r.info.bpm > 0)
+            loop.bpm = r.info.bpm;
+        if (loop.bpm > 0) loop.beats = int(std::lround(audio->Seconds() * loop.bpm / 60.0));
+        fs::create_directories(folder, ec);
+        FileFormat f;
+        f.aiff = aiff;
+        f.bits = bits;
+        if (!WriteAudioFile(sc::PathToUtf8(file), *audio, f, loop)) return set(false, true, {}, "Could not write " + sc::PathToUtf8(file));
+        set(true, false, sc::PathToUtf8(file), {});
+    });
+}
 
 std::string CloudSession::LocalKitsFolder() { return sc::PathToUtf8(DataFolder() / "Kits"); }
 
