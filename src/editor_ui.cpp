@@ -2364,7 +2364,22 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
             ImGui::TextColored(Col4(failed ? kRedColor : ready ? kAccent : 0x8a9099), "%s", status.c_str());
             ImGui::EndDragDropSource();
         }
-        ImGui::SetItemTooltip("Click to listen, double-click to put it on pad %s, or drag it onto a pad, or out into your DAW.", PadName(selPad).c_str());
+        ImGui::SetItemTooltip("Click to listen, double-click to put it on pad %s, or drag it onto a pad, or out into your DAW. Right-click for more.",
+                              PadName(selPad).c_str());
+        if (ImGui::BeginPopupContextItem("##resultmenu"))
+        {
+            m_selectedResult = a.id;
+            ImGui::TextDisabled("%s", a.title.c_str());
+            if (ImGui::Selectable("Open on sample.cloud")) platform::OpenUrl(CloudSession::SoundPageUrl(a.id).c_str());
+            if (ImGui::Selectable("Copy the link")) ImGui::SetClipboardText(CloudSession::SoundPageUrl(a.id).c_str());
+            if (ImGui::Selectable(("Put it on pad " + PadName(selPad)).c_str())) AssignAsset(selPad, a);
+            if (signedIn)
+            {
+                const bool fav = v.favorites.count(a.id) > 0;
+                if (ImGui::Selectable(fav ? "Take out of favorites" : "Add to favorites")) m_plugin.Cloud().SetFavorite(a.id, !fav);
+            }
+            ImGui::EndPopup();
+        }
         if (selected || hovered)
             cdl->AddRectFilled(rp, ImVec2(rp.x + rw, rp.y + rowH), Col(selected ? 0x1f3344 : 0x1d2023), PX(4));
         // play / stop sign
@@ -3593,7 +3608,8 @@ void EditorUi::DrawHelp()
     Point("Play: click a pad (higher on the pad is louder), the keys Z X C V / A S D F / Q W E R / 1 2 3 4, or MIDI notes. "
                       "Bank A starts at note 36 (C2 here, C1 in some DAWs), the General MIDI kick; a note plays every pad set to it, in any bank.");
     Point("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "
-                      "or drag it onto a pad. Drop audio files from your computer on a pad: several fill the pads after it.");
+                      "or drag it onto a pad. Right-click one to open its page on sample.cloud or copy the link. "
+                      "Drop audio files from your computer on a pad: several fill the pads after it.");
     Point("Into your DAW: drag a sound from the browser out of the window, onto a track in Ableton Live or any program, or into a folder. "
           "It comes as a WAV or AIFF file (set above); a loop at the tempo here, so it fits the bars.");
     Point("Favorites and votes (signed in): the heart saves a sound for you; the thumbs are a public like or dislike. "

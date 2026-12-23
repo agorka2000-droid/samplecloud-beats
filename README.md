@@ -63,6 +63,8 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   command-line client) plays from there; the original is downloaded into it only when a sound has
   no web copy. While sounds load, the status line says how many are still to come and a pad shows
   how much has come; one that fails says why, with Retry. One sign-in serves both plugins.
+  Right-click a sound to open its page on sample.cloud, copy the link, put it on the selected pad
+  or (signed in) add it to your favorites.
 - **Drag sounds into your DAW:** drag a sound from the browser out of the plugin's window onto a
   track in Ableton Live (or any program that takes files, or a folder) on Windows and macOS. It
   comes as a WAV (16-bit, 24-bit or 32-bit float) or AIFF (16 or 24-bit), set under **?**; a loop is
