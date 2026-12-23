@@ -140,6 +140,33 @@ bool EndsWith(std::string s, const char* tail)
 const ImGuiKey kPadKeys[kPadsPerBank] = {ImGuiKey_Z, ImGuiKey_X, ImGuiKey_C, ImGuiKey_V, ImGuiKey_A, ImGuiKey_S, ImGuiKey_D, ImGuiKey_F,
                                          ImGuiKey_Q, ImGuiKey_W, ImGuiKey_E, ImGuiKey_R, ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4};
 const char* const kPadKeyNames = "ZXCVASDFQWER1234";
+
+#ifdef __APPLE__
+constexpr const char* kUndoTip = "Undo (Cmd+Z)";
+constexpr const char* kRedoTip = "Redo (Cmd+Shift+Z)";
+#else
+constexpr const char* kUndoTip = "Undo (Ctrl+Z)";
+constexpr const char* kRedoTip = "Redo (Ctrl+Shift+Z or Ctrl+Y)";
+#endif
+
+/// A curved arrow back (undo) or, mirrored, forward (redo), in a box of `size` around c.
+void HistoryArrow(ImDrawList* dl, ImVec2 c, float size, ImU32 col, bool redo, float thickness)
+{
+    const float d = redo ? -1.0f : 1.0f;
+    auto P = [&](float x, float y) { return ImVec2(c.x + d * x * size, c.y + y * size); };
+    dl->PathLineTo(P(-0.32f, -0.22f));
+    for (int k = 0; k <= 14; ++k)
+    {
+        const float a = -1.5707963f + 3.1415927f * float(k) / 14.0f;
+        dl->PathLineTo(P(0.08f + 0.27f * std::cos(a), 0.05f + 0.27f * std::sin(a)));
+    }
+    dl->PathLineTo(P(-0.22f, 0.32f));
+    dl->PathStroke(col, 0, thickness);
+    if (redo)
+        dl->AddTriangleFilled(P(-0.5f, -0.22f), P(-0.28f, -0.03f), P(-0.28f, -0.41f), col);
+    else
+        dl->AddTriangleFilled(P(-0.5f, -0.22f), P(-0.28f, -0.41f), P(-0.28f, -0.03f), col);
+}
 } // namespace
 
 #define PX(v) ((v) * m_scale)
@@ -904,6 +931,14 @@ void EditorUi::DrawDragOutSettings()
 void EditorUi::HandleKeys()
 {
     ImGuiIO& io = ImGui::GetIO();
+    // undo and redo: Ctrl (Cmd on a Mac) + Z, with Shift or Ctrl+Y to redo; a text field keeps its own
+    if (!io.WantTextInput && io.KeyCtrl && !io.KeyAlt)
+    {
+        if (ImGui::IsKeyPressed(ImGuiKey_Z))
+            io.KeyShift ? m_plugin.Redo() : m_plugin.Undo();
+        else if (ImGui::IsKeyPressed(ImGuiKey_Y))
+            m_plugin.Redo();
+    }
     if (io.WantTextInput || io.KeyCtrl || io.KeyAlt) return;
     const int bank = m_plugin.Bank();
     for (int i = 0; i < kPadsPerBank; ++i)
@@ -956,7 +991,8 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
     const float rightW = PX(130 + 8 + 64 + 6 + 62 + 6 + 98 + 6 + 62 + 6 + 86);
     const float rightX = W - PX(14) - rightW;
     const float bpmW = PX(92 + 5 + 50 + 5 + 46);
-    const float titleW = std::clamp(rightX - PX(16) - bpmW - x - PX(150), PX(130), PX(280));
+    const float histW = PX(30 + 4 + 30 + 12); // undo and redo, before the tempo
+    const float titleW = std::clamp(rightX - PX(16) - bpmW - histW - x - PX(150), PX(130), PX(280));
     ImGui::SetCursorScreenPos(ImVec2(x, cy - PX(15)));
     ImGui::SetNextItemWidth(titleW);
     ImGui::PushFont(m_fontRegular);
@@ -972,7 +1008,7 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
         m_titleFor = m_title;
     }
     float tx = x + titleW + PX(8);
-    const float tagsEnd = rightX - PX(16) - bpmW - PX(8);
+    const float tagsEnd = rightX - PX(16) - bpmW - histW - PX(8);
     auto tag = [&](const std::string& text, uint32_t color) {
         const float tw = TextWidth(m_fontLabel, text.c_str()) + PX(10);
         if (tx + tw > tagsEnd) return; // no room: the tempo box comes first
@@ -990,6 +1026,20 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
     // tempo
     const float bpmX = rightX - PX(16) - bpmW;
     DrawBpmBox(bpmX, cy - PX(17), PX(34));
+
+    // undo, redo
+    {
+        const float hb = PX(30), hy = cy - hb * 0.5f, hx = bpmX - histW;
+        for (int i = 0; i < 2; ++i)
+        {
+            const bool redo = i == 1;
+            const bool can = redo ? m_plugin.CanRedo() : m_plugin.CanUndo();
+            const float bx = hx + float(i) * (hb + PX(4));
+            if (Button(redo ? "redo" : "undo", "", bx, hy, hb, hb, false, can)) redo ? m_plugin.Redo() : m_plugin.Undo();
+            ImGui::SetItemTooltip("%s", redo ? kRedoTip : kUndoTip);
+            HistoryArrow(dl, ImVec2(bx + hb * 0.5f, hy + hb * 0.5f), PX(20), Col(can ? kTextColor : kDimColor), redo, PX(1.6f));
+        }
+    }
 
     // right side, from the right edge
     float rx = W - PX(14);
@@ -3614,6 +3664,13 @@ void EditorUi::DrawHelp()
           "It comes as a WAV or AIFF file (set above); a loop at the tempo here, so it fits the bars.");
     Point("Favorites and votes (signed in): the heart saves a sound for you; the thumbs are a public like or dislike. "
                       "Above the list: All sounds, No dislikes (hides what you disliked) or only your Favorites.");
+#ifdef __APPLE__
+    Point("Undo: the arrows by the tempo, or Cmd+Z; Cmd+Shift+Z redoes. "
+#else
+    Point("Undo: the arrows by the tempo, or Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y redoes. "
+#endif
+          "It covers the pads, the tempo and the master volume; a knob turned or a few quick clicks on a pad are one step, "
+          "and each undo selects the pad it changed. In a DAW the shortcut may go to the host: the arrows always work.");
     Point("Pads: Alt-drag a pad onto another to move its sound (the two trade), Ctrl-drag (Cmd on a Mac) to copy it; "
                       "over a bank button, that bank opens. Right-click a pad for more.");
     Point("Knobs: drag up or down, or turn the mouse wheel over one; hold Shift for finer steps; a double-click sets it back. "

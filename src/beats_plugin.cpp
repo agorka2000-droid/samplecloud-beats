@@ -106,6 +106,14 @@ const clap_plugin_descriptor kDescriptor = {
 
 constexpr const char* kStateFormat = "SampleCloud Beats";
 
+bool SamePad(const Pad& a, const Pad& b)
+{
+    return a.assetId == b.assetId && a.note == b.note && a.gainDb == b.gainDb && a.pan == b.pan && a.tune == b.tune && a.attack == b.attack &&
+           a.decay == b.decay && a.sustain == b.sustain && a.release == b.release && a.mode == b.mode && a.choke == b.choke &&
+           a.velocity == b.velocity && a.start == b.start && a.end == b.end && a.sync == b.sync && a.hpHz == b.hpHz && a.hpQ == b.hpQ &&
+           a.lpHz == b.lpHz && a.lpQ == b.lpQ && a.delaySend == b.delaySend && a.reverbSend == b.reverbSend;
+}
+
 /// The loop's new length over its old one at this tempo; 0 when it plays as it is.
 double StretchScale(const Pad& p, double soundBpm, double bpm)
 {
@@ -510,10 +518,14 @@ void BeatsPlugin::MarkDirty()
     MarkHostDirty();
 }
 
-void BeatsPlugin::EditPad(int pad, const std::function<void(Pad&)>& edit)
+void BeatsPlugin::EditPad(int pad, const std::function<void(Pad&)>& edit, bool newStep)
 {
     if (pad < 0 || pad >= kPads) return;
-    edit(m_kit.pads[size_t(pad)]);
+    Pad changed = m_kit.pads[size_t(pad)];
+    edit(changed);
+    if (SamePad(changed, m_kit.pads[size_t(pad)])) return;
+    RecordUndo("pad:" + std::to_string(pad), !newStep);
+    m_kit.pads[size_t(pad)] = std::move(changed);
     MarkDirty();
     Rebuild();
 }
@@ -522,6 +534,7 @@ void BeatsPlugin::AssignSound(int pad, const std::string& assetId, const SoundIn
 {
     if (pad < 0 || pad >= kPads) return;
     m_info[assetId] = info;
+    RecordUndo("sound", false);
     Pad& p = m_kit.pads[size_t(pad)];
     p.assetId = assetId;
     p.start = 0;
@@ -535,6 +548,7 @@ int BeatsPlugin::AssignFiles(int pad, const std::vector<std::string>& paths)
 {
     if (pad < 0 || pad >= kPads) return 0;
     const int bankEnd = (pad / kPadsPerBank + 1) * kPadsPerBank;
+    if (std::any_of(paths.begin(), paths.end(), [](const std::string& f) { return IsAudioFileName(f); })) RecordUndo("files", false);
     int placed = 0;
     for (const auto& path : paths)
     {
@@ -565,16 +579,20 @@ int BeatsPlugin::AssignFiles(int pad, const std::vector<std::string>& paths)
 
 void BeatsPlugin::ClearPad(int pad)
 {
-    EditPad(pad, [](Pad& p) {
-        p.assetId.clear();
-        p.start = 0;
-        p.end = 1;
-    });
+    EditPad(
+        pad,
+        [](Pad& p) {
+            p.assetId.clear();
+            p.start = 0;
+            p.end = 1;
+        },
+        true);
 }
 
 void BeatsPlugin::MovePad(int from, int to, bool copy)
 {
     if (from < 0 || from >= kPads || to < 0 || to >= kPads || from == to) return;
+    RecordUndo("move", false);
     Pad& src = m_kit.pads[size_t(from)];
     Pad& dst = m_kit.pads[size_t(to)];
     const Pad moved = src;
@@ -611,6 +629,7 @@ void BeatsPlugin::SetKitVisibility(const std::string& visibility)
 
 void BeatsPlugin::SetVolumeFromUi(double v, bool gestureEnd)
 {
+    if (ClampParam(kParamVolume, v) != ParamValue(kParamVolume)) RecordUndo("volume", true);
     SetParamFromUi(kParamVolume, v);
     m_kit.volume = float(ParamValue(kParamVolume));
     if (gestureEnd) MarkDirty();
@@ -621,6 +640,7 @@ void BeatsPlugin::SetKitBpm(double bpm)
     if (!std::isfinite(bpm)) return;
     bpm = std::round(std::clamp(bpm, kMinBpm, kMaxBpm) * 10.0) / 10.0;
     if (bpm == m_kit.bpm) return;
+    RecordUndo("bpm", true);
     m_kit.bpm = bpm;
     m_kitBpmA.store(bpm, std::memory_order_relaxed);
     MarkDirty();
@@ -676,6 +696,71 @@ void BeatsPlugin::ApplyKitData(KitData kit, const KitMeta& meta, std::map<std::s
     m_dirty = false;
     MarkHostDirty();
     m_engine.StopAll();
+    // another kit: its history starts here
+    m_undo.clear();
+    m_redo.clear();
+    m_undoKey.clear();
+    Rebuild();
+}
+
+void BeatsPlugin::RecordUndo(const std::string& key, bool merge)
+{
+    const auto now = std::chrono::steady_clock::now();
+    // a knob drag, a paint over pads, quick clicks: one step while the edits keep coming
+    if (merge && !m_undo.empty() && key == m_undoKey && now - m_undoAt < std::chrono::milliseconds(1200))
+    {
+        m_undoAt = now;
+        return;
+    }
+    m_kit.volume = float(ParamValue(kParamVolume));
+    m_undo.push_back({m_kit, key});
+    while (m_undo.size() > kUndoSteps) m_undo.pop_front();
+    m_redo.clear();
+    m_undoKey = key;
+    m_undoAt = now;
+}
+
+void BeatsPlugin::StepHistory(bool redo)
+{
+    auto& from = redo ? m_redo : m_undo;
+    auto& to = redo ? m_undo : m_redo;
+    if (from.empty()) return;
+    UndoStep step = std::move(from.back());
+    from.pop_back();
+    m_kit.volume = float(ParamValue(kParamVolume));
+    // the pad it changes, to show it (a move changes two: the one in the open bank first)
+    int changed = -1;
+    for (int i = 0; i < kPads; ++i)
+        if (!SamePad(m_kit.pads[size_t(i)], step.kit.pads[size_t(i)]) && (changed < 0 || (changed / kPadsPerBank != m_bank && i / kPadsPerBank == m_bank)))
+            changed = i;
+    std::string what;
+    if (changed >= 0)
+    {
+        char name[8];
+        std::snprintf(name, sizeof name, "%c%02d", 'A' + changed / kPadsPerBank, changed % kPadsPerBank + 1);
+        what = std::string("pad ") + name;
+        m_bank = changed / kPadsPerBank;
+        m_selected = changed % kPadsPerBank;
+    }
+    else if (step.kit.bpm != m_kit.bpm)
+        what = "the tempo";
+    else if (step.key == "volume")
+        what = "the master volume";
+    to.push_back({m_kit, step.key});
+    // the master volume comes back only with its own steps: the host may automate it meanwhile
+    const float volume = m_kit.volume;
+    m_kit = std::move(step.kit);
+    if (step.key == "volume" && m_kit.volume != volume)
+    {
+        ChangeParamFromUi(kParamVolume, m_kit.volume);
+        m_kit.volume = float(ParamValue(kParamVolume));
+    }
+    else
+        m_kit.volume = volume;
+    m_kitBpmA.store(m_kit.bpm, std::memory_order_relaxed);
+    m_undoKey.clear();
+    m_status = std::string(redo ? "Redone" : "Undone") + (what.empty() ? "" : ": " + what);
+    MarkDirty();
     Rebuild();
 }
 
@@ -976,6 +1061,11 @@ void BeatsPlugin::OnMainThread()
                     p.assetId = up->second;
                     rebuild = true;
                 }
+                // the history plays the uploaded files under their new ids too
+                for (auto* steps : {&m_undo, &m_redo})
+                    for (auto& st : *steps)
+                        for (auto& p : st.kit.pads)
+                            if (const auto up = r.uploaded.find(p.assetId); up != r.uploaded.end()) p.assetId = up->second;
                 if (r.kitId.empty() && r.kitPath.empty())
                 {
                     if (!r.uploaded.empty()) MarkDirty(); // not saved, but the pads changed

@@ -71,6 +71,10 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   stretched to the tempo of the plugin (the host's with Host), so it fits the project's bars as it
   is, or left as it is, with its tempo in the WAV's acid chunk. The files are kept in
   `Beats/Dragged` beside the sample.cloud library, where projects go on reading them.
+- **Undo and redo:** the arrows by the tempo, or Ctrl+Z and Ctrl+Shift+Z / Ctrl+Y (Cmd on a Mac),
+  undo and redo changes to the pads, the tempo and the master volume, up to 100 steps; a knob turned
+  or a few quick clicks on a pad are one step, and each undo selects the pad it changed. The host's
+  automation is not recorded; opening another kit starts a new history.
 - **Sized for your screen:** the editor follows the host's scale, or on Windows the monitor's DPI
   when the host gives none (and again when the window moves to another monitor). On top of that,
   *Interface size* in the ? window (100 % to 200 %) makes everything bigger, the same in every

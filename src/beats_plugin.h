@@ -17,6 +17,8 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -64,8 +66,9 @@ public:
     void SetBank(int bank);
     void Select(int index);
 
-    /// Changes a pad (marks the kit unsaved; the change reaches sounds playing now).
-    void EditPad(int pad, const std::function<void(Pad&)>& edit);
+    /// Changes a pad (marks the kit unsaved; the change reaches sounds playing now). Quick edits of
+    /// the same pad (a knob drag, a few clicks) are one undo step, unless newStep.
+    void EditPad(int pad, const std::function<void(Pad&)>& edit, bool newStep = false);
     /// Puts a catalog sound on a pad (markers reset: a new sound plays whole) and plays it.
     void AssignSound(int pad, const std::string& assetId, const SoundInfo& info);
     /// Audio files from this computer fill the pad and the ones after it in its bank. Returns how
@@ -96,6 +99,15 @@ public:
     void DeleteKit(const std::string& id, const std::string& path);
     /// The kit file this kit was opened from or saved to, if any.
     const std::string& KitFile() const { return m_kitFile; }
+
+    /// Undo and redo of the kit's content: the pads, the tempo and the master volume (from the
+    /// editor; the host's automation is not recorded). Up to kUndoSteps; opening a kit clears it.
+    /// Each step selects the pad it changed.
+    static constexpr size_t kUndoSteps = 100;
+    bool CanUndo() const { return !m_undo.empty(); }
+    bool CanRedo() const { return !m_redo.empty(); }
+    void Undo() { StepHistory(false); }
+    void Redo() { StepHistory(true); }
 
     // tempo
     double KitBpm() const { return m_kit.bpm; }
@@ -186,6 +198,19 @@ private:
     void ApplyKitData(KitData kit, const KitMeta& meta, std::map<std::string, SoundInfo> info);
     void PurgeUnused();
     nlohmann::json KitFileContents() const;
+
+    /// Before a change to the kit: keeps the kit as it is for undo. A change with the same key soon
+    /// after the last one (merge) belongs to the same step.
+    void RecordUndo(const std::string& key, bool merge);
+    void StepHistory(bool redo);
+    struct UndoStep
+    {
+        KitData kit;
+        std::string key; ///< "pad:<n>", "volume", "bpm", "sound", "move", "files"
+    };
+    std::deque<UndoStep> m_undo, m_redo;
+    std::string m_undoKey; ///< the last step's, while edits may still join it
+    std::chrono::steady_clock::time_point m_undoAt{};
 
     struct UiEvent
     {
