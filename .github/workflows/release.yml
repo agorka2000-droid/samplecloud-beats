@@ -44,7 +44,7 @@ jobs:
         run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
 
       - name: Build
-        run: cmake --build build --config Release --parallel --target SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_standalone scbeats_test_host
+        run: cmake --build build --config Release --parallel --target SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_standalone scbeats_test_host scbeats_undo_test
 
       - name: Test (plays notes through the built CLAP)
         run: ctest --test-dir build -C Release --output-on-failure
@@ -124,7 +124,7 @@ jobs:
       - name: Build
         run: |
           set -o pipefail
-          cmake --build build --parallel --target SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_auv2 SampleCloudBeats_standalone scbeats_test_host -- -k 2>&1 | tee build.log || {
+          cmake --build build --parallel --target SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_auv2 SampleCloudBeats_standalone scbeats_test_host scbeats_undo_test -- -k 2>&1 | tee build.log || {
             # every compiler and linker error as an annotation (readable without the full log)
             grep -E "error:|ld: " build.log | sort -u | head -25 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
             grep -E -B1 -A10 "Undefined symbols|duplicate symbol" build.log | grep -vE "^\s*$" | head -40 | while IFS= read -r line; do echo "::error::${line:0:900}"; done
