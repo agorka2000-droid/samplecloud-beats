@@ -4,6 +4,9 @@
 #include "../editor_ui.h"
 #include "../editor_window.h"
 #include "../beats_plugin.h"
+#ifdef SCBEATS_ORANGATOR
+#include "orangator.h"
+#endif
 
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
@@ -124,6 +127,10 @@ public:
 
     void Show(bool visible) override
     {
+#ifdef SCBEATS_ORANGATOR
+        m_hidden = !visible;
+        if (m_hidden) m_orangator.Stop();
+#endif
         if (m_hwnd) ShowWindow(m_hwnd, visible ? SW_SHOWNA : SW_HIDE);
     }
 
@@ -163,6 +170,9 @@ private:
     void Destroy()
     {
         HookKeys(false);
+#ifdef SCBEATS_ORANGATOR
+        m_orangator.Close();
+#endif
         if (m_hwnd) KillTimer(m_hwnd, kFrameTimer);
         if (m_ctx)
         {
@@ -253,7 +263,19 @@ private:
     void RenderFrame()
     {
         if (m_inFrame || !m_ctx || !m_rtv) return; // no re-entrancy from modal loops (file dialog)
+#ifdef SCBEATS_ORANGATOR
+        if (m_hidden) return;
+#endif
         m_inFrame = true;
+#ifdef SCBEATS_ORANGATOR
+        if (m_orangator.Active())
+        {
+            m_plugin.OnMainThread();
+            m_orangator.Tick();
+            m_inFrame = false;
+            return;
+        }
+#endif
         {
             ContextScope scope(m_ctx);
             if (m_fontsDirty)
@@ -282,6 +304,9 @@ private:
             MaybeSaveScreenshot();
             m_swapChain->Present(0, 0); // no vsync wait: never block the host's UI thread
             m_ui->RunDeferredActions();
+#ifdef SCBEATS_ORANGATOR
+            if (const int pad = m_ui->TakeOrangatorRequest(); pad >= 0) m_orangator.Open(m_plugin, m_hwnd, pad);
+#endif
         }
         m_inFrame = false;
     }
@@ -448,7 +473,12 @@ private:
         case WM_TIMER:
             if (wParam == kFrameTimer) self->RenderFrame();
             return 0;
-        case WM_SIZE: self->Resize(LOWORD(lParam), HIWORD(lParam)); return 0;
+        case WM_SIZE:
+            self->Resize(LOWORD(lParam), HIWORD(lParam));
+#ifdef SCBEATS_ORANGATOR
+            self->m_orangator.Resize(LOWORD(lParam), HIWORD(lParam));
+#endif
+            return 0;
         case WM_ERASEBKGND: return 1;
         case 0x02E3: // WM_DPICHANGED_AFTERPARENT: the host's window moved to another monitor
             self->ReportDpi();
@@ -462,6 +492,9 @@ private:
         case WM_DROPFILES:
         {
             auto drop = reinterpret_cast<HDROP>(wParam);
+#ifdef SCBEATS_ORANGATOR
+            if (self->m_orangator.Active()) { DragFinish(drop); return 0; }
+#endif
             POINT pt{};
             DragQueryPoint(drop, &pt);
             const UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
@@ -497,6 +530,10 @@ private:
     bool m_hooked = false;
     bool m_keysTaken[256] = {}; ///< keys whose key down the hook took from the host
     std::unique_ptr<EditorUi> m_ui;
+#ifdef SCBEATS_ORANGATOR
+    OrangatorWindow m_orangator;
+    bool m_hidden = false;
+#endif
 };
 
 } // namespace

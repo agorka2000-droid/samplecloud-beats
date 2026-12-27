@@ -110,7 +110,8 @@ void Engine::PadDown(int pad, int velocity) { PushCommand({Command::Type::PadDow
 void Engine::PadUp(int pad) { PushCommand({Command::Type::PadUp, pad, 0}); }
 void Engine::Hush(int pad) { PushCommand({Command::Type::Hush, pad, 0}); }
 void Engine::StopAll() { PushCommand({Command::Type::StopAll, -1, 0}); }
-void Engine::PlayAudition(uint32_t serial) { PushCommand({Command::Type::Audition, -1, int(serial)}); }
+void Engine::PlayAudition(uint32_t serial, bool loop) { PushCommand({Command::Type::Audition, -1, int(serial), loop}); }
+void Engine::PauseAudition(bool paused) { PushCommand({Command::Type::PauseAudition, -1, int(paused)}); }
 void Engine::StopAudition() { PushCommand({Command::Type::StopAudition, -1, 0}); }
 
 // =====================================================================================
@@ -175,7 +176,8 @@ void Engine::BeginBlock(uint32_t frames, double bpm)
             v->pos = 0;
             v->from = 0;
             v->to = double(v->buf->Frames());
-            v->loop = false;
+            v->loop = c.loop;
+            v->paused = false;
             v->cutFade = false;
             v->stage = Voice::Stage::Decay;
             v->env = v->level = v->sustain = 0.9f;
@@ -186,6 +188,10 @@ void Engine::BeginBlock(uint32_t frames, double bpm)
             m_auditionStarted.store(uint32_t(c.value), std::memory_order_release);
             break;
         }
+        case Command::Type::PauseAudition:
+            for (auto& v : m_voices)
+                if (v.active && v.pad < 0 && v.stage != Voice::Stage::Release) v.paused = c.value != 0;
+            break;
         case Command::Type::StopAudition:
             for (auto& v : m_voices)
                 if (v.active && v.pad < 0) Release(v, 0.02f);
@@ -243,6 +249,7 @@ void Engine::UpdateFilters(Voice& v, const Pad& p, bool reset)
 void Engine::Release(Voice& v, float seconds)
 {
     const float len = std::max(0.005f, seconds);
+    if (v.paused) { v.active = false; return; }
     v.stage = Voice::Stage::Release;
     v.releaseStep = std::max(v.env, 1e-6f) / float(len * m_sr);
 }
@@ -284,6 +291,7 @@ void Engine::Trigger(int pad, int velocity)
     v->from = a;
     v->to = b;
     v->pos = a;
+    v->paused = false;
     v->loop = p.mode == PadMode::Loop;
     v->cutFade = !v->loop && b < frames - 0.001 * buf->sampleRate;
     v->level = DbToGain(p.gainDb) * (1.0f - p.velocity * (1.0f - float(velocity) / 127.0f));
@@ -333,7 +341,7 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
     if (to <= from) return;
     for (auto& v : m_voices)
     {
-        if (!v.active) continue;
+        if (!v.active || v.paused) continue;
         const AudioBuffer& b = *v.buf;
         const long long n = (long long)b.Frames();
         const float* d0 = b.channels[0].data();

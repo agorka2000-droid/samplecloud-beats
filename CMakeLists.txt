@@ -17,7 +17,7 @@
 cmake_minimum_required(VERSION 3.21)
 # std::filesystem needs macOS 10.15.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(SampleCloudBeats VERSION 0.3.18 LANGUAGES C CXX)
+project(SampleCloudBeats VERSION 0.3.19 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -113,6 +113,14 @@ target_link_libraries(SampleCloudBeats-impl
     PRIVATE samplecloud::samplecloud)
 if(WIN32)
     target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui ole32 shell32 uuid)
+    set(SCBEATS_ORANGATOR_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../orangator3/include" CACHE PATH "Optional Orangator SDK include directory")
+    set(SCBEATS_ORANGATOR_RUNTIME "" CACHE PATH "Optional directory with orangator.dll and patches to bundle on Windows")
+    if(SCBEATS_ORANGATOR_SDK AND EXISTS "${SCBEATS_ORANGATOR_SDK}/orangator/editor.h")
+        set(SCBEATS_WITH_ORANGATOR ON)
+        target_sources(SampleCloudBeats-impl PRIVATE src/win32/orangator.cpp src/win32/orangator.h)
+        target_include_directories(SampleCloudBeats-impl PRIVATE "${SCBEATS_ORANGATOR_SDK}")
+        target_compile_definitions(SampleCloudBeats-impl PUBLIC SCBEATS_ORANGATOR=1)
+    endif()
     target_compile_definitions(SampleCloudBeats-impl PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 elseif(APPLE)
     find_package(Threads REQUIRED)
@@ -175,6 +183,31 @@ if(MSVC)
     set_property(DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT scbeats_test_host)
 endif()
 
+# A portable runtime beside the actual module. No registration or global DLL lookup.
+function(scbeats_add_orangator target)
+    if(SCBEATS_WITH_ORANGATOR AND SCBEATS_ORANGATOR_RUNTIME)
+        if(NOT EXISTS "${SCBEATS_ORANGATOR_RUNTIME}/orangator.dll" OR NOT IS_DIRECTORY "${SCBEATS_ORANGATOR_RUNTIME}/patches")
+            message(FATAL_ERROR "SCBEATS_ORANGATOR_RUNTIME needs orangator.dll and patches/")
+        endif()
+        set(dest "$<TARGET_FILE_DIR:${target}>/Orangator")
+        # Also refresh when only the external DLL or a preset was rebuilt.
+        add_custom_target(${target}_orangator
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${dest}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SCBEATS_ORANGATOR_RUNTIME}/orangator.dll" "${dest}/orangator.dll"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory "${SCBEATS_ORANGATOR_RUNTIME}/patches" "${dest}/patches"
+            VERBATIM)
+        set_target_properties(${target}_orangator PROPERTIES FOLDER plugin)
+        add_dependencies(${target} ${target}_orangator)
+    endif()
+endfunction()
+if(WIN32)
+    foreach(t SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_standalone)
+        if(TARGET ${t})
+            scbeats_add_orangator(${t})
+        endif()
+    endforeach()
+endif()
+
 # --- test host ---
 option(SCBEATS_BUILD_TESTS "Build scbeats_test_host and register the ctest" ON)
 if(SCBEATS_BUILD_TESTS)
@@ -212,6 +245,18 @@ if(SCBEATS_BUILD_TESTS)
     endif()
     set_target_properties(scbeats_undo_test PROPERTIES FOLDER tools)
     add_test(NAME scbeats_undo COMMAND scbeats_undo_test)
+
+    if(SCBEATS_WITH_ORANGATOR AND SCBEATS_ORANGATOR_RUNTIME)
+        add_executable(scbeats_orangator_test tools/scbeats_orangator_test.cpp)
+        target_link_libraries(scbeats_orangator_test PRIVATE SampleCloudBeats-impl samplecloud::samplecloud)
+        target_include_directories(scbeats_orangator_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+        target_compile_definitions(scbeats_orangator_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        set_target_properties(scbeats_orangator_test PROPERTIES FOLDER tools)
+        scbeats_add_orangator(scbeats_orangator_test)
+        add_test(NAME scbeats_orangator COMMAND scbeats_orangator_test)
+        set_tests_properties(scbeats_orangator PROPERTIES ENVIRONMENT
+            "SAMPLECLOUD_API=http://127.0.0.1:1;SCBEATS_ORANGATOR_DIR=${CMAKE_BINARY_DIR}/test_orangator")
+    endif()
 
     add_test(NAME scbeats_render
         COMMAND scbeats_test_host "${SCBEATS_CLAP_PATH}" --out "${CMAKE_BINARY_DIR}/test_render"

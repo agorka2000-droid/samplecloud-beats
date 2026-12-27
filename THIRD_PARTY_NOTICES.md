@@ -19,4 +19,9 @@ binary releases must carry their license texts.
 | Freeverb (algorithm and tuning, by Jezar at Dreampoint), written anew for the reverb | `src/fx.cpp` | public domain |
 | [IBM Plex Sans Condensed](https://github.com/IBM/plex), built into the editor | `resources/fonts` | SIL Open Font License 1.1 (`resources/fonts/OFL.txt`) |
 
+The Windows installer and zip also bundle [Orangator 3](https://sample.cloud/orangator)
+(`Orangator/orangator.dll` and its patches), a separate program that Beats loads when it is there. It
+is free but not open source, and the MIT license of this repository does not cover it. The license
+texts of the code it is built from are in `licenses/Orangator`.
+
 VST is a registered trademark of Steinberg Media Technologies GmbH.

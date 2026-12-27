@@ -120,6 +120,9 @@ struct SoundInfo
     std::vector<std::string> instrumentPaths; ///< "drums/kick": what it plays, the pad's colour
     /// Why it can't be played: "", "sign_in", "unreleased", "removed", "missing" (local file gone).
     std::string unavailable;
+    // Local kit / host state only. The server's kit contains asset IDs, never synth state.
+    std::string orangatorPatch;
+    int orangatorRate = 0, orangatorFrames = 0;
 };
 nlohmann::json SoundToJson(const SoundInfo& s);
 SoundInfo SoundFromJson(const nlohmann::json& j);

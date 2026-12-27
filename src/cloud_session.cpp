@@ -2,6 +2,10 @@
 
 #include "plugin_info.h"
 #include "stretch.h"
+#ifdef SCBEATS_ORANGATOR
+#include "win32/orangator.h"
+#endif
+#include <samplecloud/sha256.h>
 
 #include <algorithm>
 #include <cmath>
@@ -746,18 +750,76 @@ void CloudSession::RequestSound(const std::string& assetId, const SoundInfo& inf
     });
 }
 
-void CloudSession::RequestLocalFile(const std::string& assetId)
+void CloudSession::StoreOrangator(int pad, uint64_t generation, std::string previous, AudioPtr audio, SoundInfo info)
+{
+    m_soundJobs.Post([this, pad, generation, previous = std::move(previous), audio = std::move(audio), info = std::move(info)]() mutable {
+        if (m_stopping) return;
+        Result r{Result::Type::Orangator};
+        r.pad = pad;
+        r.kitGeneration = generation;
+        r.expectedAsset = std::move(previous);
+        try
+        {
+            // One immutable file per distinct source and render. Editing one copy of
+            // a pad must not change its neighbours, older kits or undo history.
+            sc::Sha256 hash;
+            hash.Update(info.orangatorPatch.data(), info.orangatorPatch.size());
+            hash.Update(&audio->sampleRate, sizeof(audio->sampleRate));
+            for (const auto& ch : audio->channels) hash.Update(ch.data(), ch.size() * sizeof(float));
+            fs::path folder = DataFolder() / "Orangator";
+            if (const char* dir = std::getenv("SCBEATS_ORANGATOR_DIR"); dir && *dir)
+                folder = fs::absolute(sc::PathFromUtf8(dir));
+            fs::create_directories(folder);
+            const fs::path file = folder / (hash.FinishHex() + ".wav");
+            const auto ready = [&] { return fs::is_regular_file(file) && fs::file_size(file) == 44 + 8 * audio->Frames(); };
+            if (!ready())
+            {
+                // Distinct temporary names for concurrent DAW instances.
+                auto tmp = file;
+                tmp += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                       "." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + ".part";
+                std::error_code ec;
+                if (WriteWavFloat(sc::PathToUtf8(tmp), *audio) && fs::file_size(tmp, ec) == 44 + 8 * audio->Frames())
+                    fs::rename(tmp, file, ec);
+                fs::remove(tmp, ec);
+            }
+            if (ready())
+            {
+                r.assetId = "file:" + sc::PathToUtf8(file);
+                info.orangatorRate = int(audio->sampleRate);
+                info.orangatorFrames = int(audio->Frames());
+                r.info = std::move(info);
+                r.audio = std::move(audio);
+                SetSound(r.assetId, SoundState::Ready, {});
+            }
+        }
+        catch (const std::exception&) { r.audio.reset(); }
+        Post(std::move(r));
+    });
+}
+
+void CloudSession::RequestLocalFile(const std::string& assetId, const SoundInfo* info)
 {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_requested.count(assetId)) return;
+        if (m_requested.count(assetId))
+        {
+            // Undo can bring back a local file whose decoded buffer was evicted.
+            const auto it = m_view.sounds.find(assetId);
+            if (it == m_view.sounds.end() || it->second.state != SoundState::Ready) return;
+        }
         m_requested.insert(assetId);
     }
     SetSound(assetId, SoundState::Loading, "Loading...");
-    m_soundJobs.Post([this, assetId] {
+    m_soundJobs.Post([this, assetId, source = info ? *info : SoundInfo{}] {
         if (m_stopping) return;
         std::string err;
-        AudioPtr a = DecodeAudioFile(assetId.substr(5), err);
+        AudioPtr a = DecodeAudioFile(assetId.substr(5), err, !source.orangatorPatch.empty());
+#ifdef SCBEATS_ORANGATOR
+        // Moving a project can leave the original WAV behind. Rebuild in memory
+        // only. Never write to a path supplied by a kit or host state.
+        if (!a && !source.orangatorPatch.empty()) a = OrangatorWindow::Restore(source, err);
+#endif
         if (!a)
         {
             SetSound(assetId, SoundState::Failed, "Local file: " + err);

@@ -138,6 +138,27 @@ The **standalone app** is the same instrument in a window of its own, played wit
 computer keyboard or a MIDI keyboard. Its audio and MIDI devices are in the window menu on Windows
 (right-click the title bar) and in the app menu on macOS.
 
+## Orangator, a synth for the pads (Windows)
+
+The Windows release includes the [Orangator 3](https://sample.cloud/orangator) synthesizer (free, not
+open source; Beats also works without it). Select a pad and click **Orangator** next to **Load file**
+or right-click the pad and choose **Orangator**. The editor runs inside Beats. Preview, loop and
+pause through the host, then use **Send to A01** (the target pad appears in the button) or **Back**
+to discard the edits. Reopen the editor to change an assigned patch. Sending a sound is undoable.
+
+The project and local kit file keep the patch and render settings. Beats writes a stereo float WAV
+under %LOCALAPPDATA%\sample.cloud\Beats\Orangator. Set SCBEATS_ORANGATOR_DIR before launch to use
+a different folder. Keep the WAV for exact playback without the DLL. If the file is missing, the
+DLL can reconstruct the sample in memory. Sending to a pad is local. A cloud kit can use the rendered
+file via the usual upload confirmation. Keep a local copy for further synth editing.
+
+The Windows build detects the editor SDK at ../orangator3/include. After building Orangator,
+add -DSCBEATS_ORANGATOR_RUNTIME=../orangator3/out/Orangator3 to the CMake configure command
+from the Beats source folder to bundle the DLL, patches and integration test. Use an absolute
+path for an installed SDK with -DSCBEATS_ORANGATOR_SDK=C:/path/to/Orangator3/sdk.
+Set the SDK path to an empty string to disable the editor. For manual installation keep the
+Orangator folder beside the .clap and .exe and inside the VST3 bundle next to its binary.
+
 ## Building
 
 CMake 3.21+ with Visual Studio 2022 on Windows or Xcode's command-line tools on macOS; everything

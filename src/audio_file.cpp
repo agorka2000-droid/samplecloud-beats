@@ -42,7 +42,7 @@ namespace scbeats
 namespace
 {
 /// Interleaved frames into 1 or 2 channels (more are folded into stereo).
-AudioPtr FromInterleaved(const float* data, size_t frames, int channels, double rate)
+AudioPtr FromInterleaved(const float* data, size_t frames, int channels, double rate, bool preserveStereo)
 {
     if (!data || frames == 0 || channels <= 0 || rate <= 0) return nullptr;
     auto buf = std::make_shared<AudioBuffer>();
@@ -67,7 +67,7 @@ AudioPtr FromInterleaved(const float* data, size_t frames, int channels, double 
         }
     }
     // identical channels are mono
-    if (outCh == 2 && buf->channels[0] == buf->channels[1]) buf->channels.pop_back();
+    if (!preserveStereo && outCh == 2 && buf->channels[0] == buf->channels[1]) buf->channels.pop_back();
     return buf;
 }
 
@@ -78,7 +78,7 @@ bool StartsWith(const unsigned char* p, size_t n, const char* sig)
 }
 } // namespace
 
-AudioPtr DecodeAudioMemory(const void* data, size_t size, std::string& error)
+AudioPtr DecodeAudioMemory(const void* data, size_t size, std::string& error, bool preserveStereo)
 {
     const auto* p = static_cast<const unsigned char*>(data);
     if (!p || size < 12)
@@ -92,7 +92,7 @@ AudioPtr DecodeAudioMemory(const void* data, size_t size, std::string& error)
         unsigned int ch = 0, rate = 0;
         drflac_uint64 frames = 0;
         float* pcm = drflac_open_memory_and_read_pcm_frames_f32(p, size, &ch, &rate, &frames, nullptr);
-        AudioPtr out = FromInterleaved(pcm, size_t(frames), int(ch), double(rate));
+        AudioPtr out = FromInterleaved(pcm, size_t(frames), int(ch), double(rate), preserveStereo);
         drflac_free(pcm, nullptr);
         if (!out) error = "could not decode the FLAC file";
         return out;
@@ -108,7 +108,7 @@ AudioPtr DecodeAudioMemory(const void* data, size_t size, std::string& error)
         {
             std::vector<float> f(size_t(frames) * size_t(ch));
             for (size_t i = 0; i < f.size(); ++i) f[i] = float(pcm[i]) / 32768.0f;
-            out = FromInterleaved(f.data(), size_t(frames), ch, double(rate));
+            out = FromInterleaved(f.data(), size_t(frames), ch, double(rate), preserveStereo);
         }
         std::free(pcm);
         if (!out) error = "could not decode the Ogg file (Vorbis only)";
@@ -120,7 +120,7 @@ AudioPtr DecodeAudioMemory(const void* data, size_t size, std::string& error)
         unsigned int ch = 0, rate = 0;
         drwav_uint64 frames = 0;
         float* pcm = drwav_open_memory_and_read_pcm_frames_f32(p, size, &ch, &rate, &frames, nullptr);
-        AudioPtr out = FromInterleaved(pcm, size_t(frames), int(ch), double(rate));
+        AudioPtr out = FromInterleaved(pcm, size_t(frames), int(ch), double(rate), preserveStereo);
         drwav_free(pcm, nullptr);
         if (!out) error = "could not decode the WAV or AIFF file";
         return out;
@@ -130,7 +130,7 @@ AudioPtr DecodeAudioMemory(const void* data, size_t size, std::string& error)
         drmp3_config cfg{};
         drmp3_uint64 frames = 0;
         float* pcm = drmp3_open_memory_and_read_pcm_frames_f32(p, size, &cfg, &frames, nullptr);
-        AudioPtr out = FromInterleaved(pcm, size_t(frames), int(cfg.channels), double(cfg.sampleRate));
+        AudioPtr out = FromInterleaved(pcm, size_t(frames), int(cfg.channels), double(cfg.sampleRate), preserveStereo);
         drmp3_free(pcm, nullptr);
         if (out) return out;
     }
@@ -138,7 +138,7 @@ AudioPtr DecodeAudioMemory(const void* data, size_t size, std::string& error)
     return nullptr;
 }
 
-AudioPtr DecodeAudioFile(const std::string& utf8Path, std::string& error)
+AudioPtr DecodeAudioFile(const std::string& utf8Path, std::string& error, bool preserveStereo)
 {
     std::ifstream f(samplecloud::PathFromUtf8(utf8Path), std::ios::binary | std::ios::ate);
     if (!f)
@@ -159,7 +159,7 @@ AudioPtr DecodeAudioFile(const std::string& utf8Path, std::string& error)
         error = "could not read the file";
         return nullptr;
     }
-    return DecodeAudioMemory(fileBytes.data(), fileBytes.size(), error);
+    return DecodeAudioMemory(fileBytes.data(), fileBytes.size(), error, preserveStereo);
 }
 
 bool IsAudioFileName(const std::string& name)

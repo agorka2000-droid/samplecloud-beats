@@ -32,6 +32,13 @@ try {
     Get-Content "$BuildDir/CMakeCache.txt" | ForEach-Object {
         if ($_ -match '^([A-Za-z0-9_.-]+):[A-Z]+=(.*)$') { $cache[$Matches[1]] = $Matches[2] }
     }
+    if ($cache['SCBEATS_ORANGATOR_RUNTIME'] -and $cache['SCBEATS_ORANGATOR_SDK']) {
+        $instrument = Join-Path $app.DirectoryName 'Orangator'
+        if (-not (Test-Path -LiteralPath "$instrument/orangator.dll")) { throw "Rebuild the standalone with its Orangator runtime." }
+        Copy-Item -LiteralPath $instrument -Destination $OutDir -Recurse
+        $notices = Join-Path $cache['SCBEATS_ORANGATOR_RUNTIME'] 'licenses'
+        if (Test-Path -LiteralPath $notices) { Copy-Item -LiteralPath $notices -Destination "$OutDir/licenses/Orangator" -Recurse }
+    }
     function Get-Candidates([string]$dep, [string[]]$extra) {
         $list = @("$BuildDir/_deps/$dep-src")
         $override = $cache["FETCHCONTENT_SOURCE_DIR_$($dep.ToUpper())"]

@@ -40,11 +40,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Orangator (the synth the Windows build bundles)
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\orangator"
+          ./packaging/windows/get-orangator.ps1 -OutDir $dir
+          "ORANGATOR=$($dir.Replace('\', '/'))" >> $env:GITHUB_ENV
+
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+        shell: pwsh
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DSCBEATS_ORANGATOR_SDK=$env:ORANGATOR/sdk" "-DSCBEATS_ORANGATOR_RUNTIME=$env:ORANGATOR"
 
       - name: Build
-        run: cmake --build build --config Release --parallel --target SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_standalone scbeats_test_host scbeats_undo_test
+        run: cmake --build build --config Release --parallel --target SampleCloudBeats_clap SampleCloudBeats_vst3 SampleCloudBeats_standalone scbeats_test_host scbeats_undo_test scbeats_orangator_test
 
       - name: Test (plays notes through the built CLAP)
         run: ctest --test-dir build -C Release --output-on-failure
@@ -83,6 +91,8 @@ jobs:
           $expect = @("$cf\CLAP\SampleCloud Beats.clap",
                       "$cf\VST3\SampleCloud Beats.vst3\Contents\x86_64-win\SampleCloud Beats.vst3",
                       "$app\SampleCloud Beats.exe", "$app\unins000.exe", "$app\licenses\vst3sdk-LICENSE.txt",
+                      "$cf\CLAP\Orangator\orangator.dll", "$cf\VST3\SampleCloud Beats.vst3\Contents\x86_64-win\Orangator\orangator.dll",
+                      "$app\Orangator\orangator.dll", "$app\Orangator\patches", "$app\licenses\Orangator",
                       "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\SampleCloud Beats\SampleCloud Beats.lnk")
           foreach ($f in $expect) { if (-not (Test-Path $f)) { throw "not installed: $f" } else { "installed: $f" } }
           & build\Release\scbeats_test_host.exe "$cf\CLAP\SampleCloud Beats.clap" --out installed_render
@@ -201,6 +211,7 @@ jobs:
           **Windows 10/11 x64**
           - \`SampleCloud-Beats-${VERSION}-windows-x64-setup.exe\`: the installer. It puts the CLAP into \`C:\\Program Files\\Common Files\\CLAP\`, the VST3 into \`C:\\Program Files\\Common Files\\VST3\` and the standalone app into Program Files, with a Start menu entry and an uninstaller. "Install for me only" uses \`%LOCALAPPDATA%\\Programs\\Common\` and needs no admin rights.
           - \`SampleCloud-Beats-${VERSION}-windows-x64.zip\`: the same files to copy by hand (\`INSTALL.txt\`).
+          - Includes the [Orangator 3](https://sample.cloud/orangator) synthesizer: select a pad and press **Orangator** to design its sound. It is free but not open source; the MIT license covers Beats only.
           - Not code-signed: SmartScreen may say "Windows protected your PC". Click **More info**, then **Run anyway**.
 
           **macOS 10.15 or later, Apple Silicon and Intel**

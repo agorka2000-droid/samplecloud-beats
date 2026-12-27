@@ -23,10 +23,12 @@ struct AudioBuffer
 using AudioPtr = std::shared_ptr<const AudioBuffer>;
 
 /// Decodes a file (by its contents, any of the formats); more than 2 channels are mixed to stereo.
+/// Preserve stereo for rendered instruments: mono and dual mono have different
+/// panning laws, so folding them on project reload would change the gain.
 /// Returns nullptr and sets error on failure.
-AudioPtr DecodeAudioFile(const std::string& utf8Path, std::string& error);
+AudioPtr DecodeAudioFile(const std::string& utf8Path, std::string& error, bool preserveStereo = false);
 /// The same from bytes in memory.
-AudioPtr DecodeAudioMemory(const void* data, size_t size, std::string& error);
+AudioPtr DecodeAudioMemory(const void* data, size_t size, std::string& error, bool preserveStereo = false);
 
 /// Whether a file name looks like audio this plugin can read.
 bool IsAudioFileName(const std::string& name);

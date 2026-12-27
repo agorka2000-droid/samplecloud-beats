@@ -213,6 +213,8 @@ json SoundToJson(const SoundInfo& s)
     if (!s.previewUrl.empty()) j["preview"] = s.previewUrl;
     if (!s.instrumentPaths.empty()) j["instrument_paths"] = s.instrumentPaths;
     if (!s.unavailable.empty()) j["unavailable"] = s.unavailable;
+    if (!s.orangatorPatch.empty())
+        j["orangator"] = {{"json", s.orangatorPatch}, {"rate", s.orangatorRate}, {"frames", s.orangatorFrames}};
     return j;
 }
 
@@ -228,6 +230,18 @@ SoundInfo SoundFromJson(const json& j)
     s.key = Str(j, "key");
     if (auto it = j.find("duration_ms"); it != j.end() && it->is_number()) s.durationMs = it->get<int64_t>();
     if (auto it = j.find("size_bytes"); it != j.end() && it->is_number()) s.sizeBytes = it->get<int64_t>();
+    if (auto o = j.find("orangator"); o != j.end() && o->is_object())
+    {
+        const auto patch = Str(*o, "json");
+        const auto rate = int(Num(*o, "rate", 0, 0, 192001));
+        const auto frames = int(Num(*o, "frames", 0, 0, 192000 * 60 + 1));
+        if (!patch.empty() && patch.size() <= (1u << 20) && rate >= 8000 && rate <= 192000 && frames > 0 && frames <= rate * 60)
+        {
+            s.orangatorPatch = patch;
+            s.orangatorRate = rate;
+            s.orangatorFrames = frames;
+        }
+    }
     s.audioUrl = Str(j, "audio");
     s.previewUrl = Str(j, "preview");
     if (auto it = j.find("instrument_paths"); it != j.end() && it->is_array())

@@ -68,6 +68,10 @@ Name: "desktopicon"; Description: "Create a desktop shortcut for the standalone 
 Source: "{#StageDir}\SampleCloud Beats.clap"; DestDir: "{autocf64}\CLAP"; Components: clap; Flags: ignoreversion
 Source: "{#StageDir}\SampleCloud Beats.vst3\*"; DestDir: "{autocf64}\VST3\SampleCloud Beats.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\SampleCloud Beats.exe"; DestDir: "{app}"; Components: app; Flags: ignoreversion
+#if FileExists(StageDir + "\Orangator\orangator.dll")
+Source: "{#StageDir}\Orangator\*"; DestDir: "{autocf64}\CLAP\Orangator"; Components: clap; Flags: ignoreversion recursesubdirs
+Source: "{#StageDir}\Orangator\*"; DestDir: "{app}\Orangator"; Components: app; Flags: ignoreversion recursesubdirs
+#endif
 Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\TRADEMARKS.md"; DestDir: "{app}"; Flags: ignoreversion

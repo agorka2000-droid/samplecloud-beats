@@ -128,6 +128,9 @@ public:
     /// Listens to a catalog sound's preview without putting it on a pad.
     void Audition(const std::string& assetId, const std::string& previewUrl);
     void StopAudition();
+    void AuditionLocal(AudioPtr audio, bool loop);
+    uint64_t KitGeneration() const { return m_kitGeneration; }
+    void AssignOrangator(int pad, AudioPtr audio, SoundInfo sound);
 
     // status line
     const std::string& Status() const { return m_status; }
@@ -240,6 +243,7 @@ private:
 
     // the kit (main thread)
     KitData m_kit = EmptyKit();
+    uint64_t m_kitGeneration = 0;
     KitMeta m_meta;
     std::map<std::string, SoundInfo> m_info;
     bool m_dirty = false;

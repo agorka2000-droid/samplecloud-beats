@@ -668,6 +668,22 @@ void BeatsPlugin::Audition(const std::string& assetId, const std::string& previe
     Cloud().RequestPreview(assetId, previewUrl);
 }
 
+void BeatsPlugin::AuditionLocal(AudioPtr audio, bool loop)
+{
+    m_auditionId.clear();
+    m_audition = std::move(audio);
+    ++m_auditionSerial;
+    Rebuild();
+    m_engine.PlayAudition(m_auditionSerial, loop);
+}
+
+void BeatsPlugin::AssignOrangator(int pad, AudioPtr audio, SoundInfo sound)
+{
+    if (pad < 0 || pad >= kPads || !audio || !audio->Frames() || sound.orangatorPatch.empty()) return;
+    m_status = "Saving Orangator sample...";
+    Cloud().StoreOrangator(pad, m_kitGeneration, m_kit.pads[size_t(pad)].assetId, std::move(audio), std::move(sound));
+}
+
 void BeatsPlugin::StopAudition()
 {
     m_auditionId.clear();
@@ -685,6 +701,7 @@ void BeatsPlugin::NewKit()
 
 void BeatsPlugin::ApplyKitData(KitData kit, const KitMeta& meta, std::map<std::string, SoundInfo> info)
 {
+    ++m_kitGeneration;
     m_kit = std::move(kit);
     m_meta = meta;
     for (auto& [id, s] : info) m_info[id] = std::move(s);
@@ -842,7 +859,7 @@ void BeatsPlugin::RequestSounds()
     {
         if (!p.HasSound() || m_sounds.count(p.assetId)) continue;
         if (p.IsLocalFile())
-            m_cloud->RequestLocalFile(p.assetId);
+            m_cloud->RequestLocalFile(p.assetId, Info(p.assetId));
         else
         {
             const SoundInfo* info = Info(p.assetId);
@@ -978,6 +995,27 @@ void BeatsPlugin::OnMainThread()
                     rebuild = true;
                 }
                 break;
+            case CloudSession::Result::Type::Orangator:
+            {
+                // A different kit can arrive while the WAV is being written.
+                if (r.pad < 0 || r.pad >= kPads || r.kitGeneration != m_kitGeneration ||
+                    m_kit.pads[size_t(r.pad)].assetId != r.expectedAsset)
+                {
+                    m_status = "Pad changed. Orangator sample was not assigned.";
+                    break;
+                }
+                if (!r.audio) { m_status = "Could not save Orangator sample. Pad unchanged."; break; }
+                m_sounds[r.assetId] = r.audio;
+                if (r.assetId == r.expectedAsset)
+                {
+                    // Re-applying an unchanged patch keeps trim markers and undo history.
+                    m_info[r.assetId] = r.info;
+                    rebuild = true;
+                }
+                else AssignSound(r.pad, r.assetId, r.info);
+                m_status = "Orangator: " + r.info.title;
+                break;
+            }
             case CloudSession::Result::Type::Generated:
                 // a sound the user generated, onto the pad it was sent to
                 m_sounds.erase(r.assetId);
@@ -1351,7 +1389,8 @@ bool BeatsPlugin::StateLoad(const clap_istream* stream)
         if (n < 0) return false;
         if (n == 0) break;
         text.append(buf, size_t(n));
-        if (text.size() > (8u << 20)) return false; // not our state
+        // Allow a full kit of independent patches with drawn waves and envelopes.
+        if (text.size() > (32u << 20)) return false;
     }
     return StateLoadFromString(text);
 }

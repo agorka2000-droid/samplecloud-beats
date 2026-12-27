@@ -37,10 +37,21 @@ public:
     void Frame();
     /// Actions that run a native modal loop (file dialog). Call after the frame was rendered.
     void RunDeferredActions();
+#ifdef SCBEATS_ORANGATOR
+    int TakeOrangatorRequest()
+    {
+        const int pad = m_orangatorPad;
+        m_orangatorPad = -1;
+        return pad;
+    }
+#endif
     /// Files dropped onto the window (UTF-8), at a point in window pixels.
     void OnFilesDropped(const std::vector<std::string>& utf8Paths, float x, float y);
 
 private:
+#ifdef SCBEATS_ORANGATOR
+    int m_orangatorPad = -1;
+#endif
     enum class View
     {
         Pads,

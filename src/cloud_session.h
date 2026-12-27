@@ -211,6 +211,7 @@ public:
             Preview, ///< a preview decoded, to listen to
             Kit,     ///< a kit opened
             KitSaved,
+            Orangator, ///< locally rendered sample, ready to assign if the target has not changed
             Generated, ///< a generation ready for a pad: assetId and info go on pad
             Info,      ///< a sound's tempo and key, asked for again: info.bpm, info.key
         } type;
@@ -223,7 +224,9 @@ public:
         std::map<std::string, std::string> uploaded;
         nlohmann::json kitFile; ///< Kit from a file
         SoundInfo info;         ///< Generated: what the pad shows
-        int pad = -1;           ///< Generated: where it goes
+        int pad = -1;           ///< Generated / Orangator: where it goes
+        uint64_t kitGeneration = 0;
+        std::string expectedAsset;
     };
 
     explicit CloudSession(std::function<void()> requestMainThread);
@@ -254,7 +257,8 @@ public:
     /// Gets a sound onto this computer and decodes it (once per id, unless retry).
     void RequestSound(const std::string& assetId, const SoundInfo& info, bool retry = false);
     /// A file on this computer (a pad with "file:<path>").
-    void RequestLocalFile(const std::string& assetId);
+    void RequestLocalFile(const std::string& assetId, const SoundInfo* info = nullptr);
+    void StoreOrangator(int pad, uint64_t generation, std::string previous, AudioPtr audio, SoundInfo info);
     void AcceptTerms();
     void DeclineTerms();
     /// Decodes a sound's MP3 preview to listen to.

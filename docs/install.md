@@ -23,6 +23,9 @@ downloading original files need a free account.
    | VST3 plugin | `C:\Program Files\Common Files\VST3\SampleCloud Beats.vst3` | `%LOCALAPPDATA%\Programs\Common\VST3\` |
    | Standalone app | `C:\Program Files\SampleCloud Beats\` | `%LOCALAPPDATA%\Programs\SampleCloud Beats\` |
 
+   Each comes with its own `Orangator` folder (the Orangator 3 synth for the pads); it has to stay
+   beside the plugin or the app.
+
    The app gets a Start menu entry (and a desktop shortcut if you tick it).
 5. Rescan plugins in your DAW.
 
@@ -37,7 +40,8 @@ out.
 ### From the zip
 
 `SampleCloud-Beats-<version>-windows-x64.zip` has the same files. Copy the `.clap` file and the
-`.vst3` folder to the folders in the table above, and `SampleCloud Beats.exe` anywhere you like.
+`.vst3` folder to the folders in the table above, and `SampleCloud Beats.exe` anywhere you like. Copy
+the `Orangator` folder beside the `.clap` and beside the `.exe`; the `.vst3` folder has its own.
 
 ## macOS 10.15 or later (Apple Silicon and Intel)
 

@@ -97,7 +97,8 @@ public:
     /// Stops the pad's sounds quickly (before listening to a new cut).
     void Hush(int pad);
     void StopAll();
-    void PlayAudition(uint32_t serial);
+    void PlayAudition(uint32_t serial, bool loop = false);
+    void PauseAudition(bool paused);
     void StopAudition();
 
     // ---- audio thread ----
@@ -136,7 +137,7 @@ private:
         AudioPtr buf;
         double pos = 0;  ///< frames into buf
         double from = 0, to = 0;
-        bool loop = false;
+        bool loop = false, paused = false;
         bool cutFade = false; ///< ends before the sound's end: fades over the last 4 ms
         enum class Stage : uint8_t { Attack, Decay, Release } stage = Stage::Attack;
         float env = 0, level = 0, attackStep = 0, decayCoef = 0, sustain = 1, releaseStep = 0;
@@ -148,9 +149,10 @@ private:
 
     struct Command
     {
-        enum class Type : uint8_t { PadDown, PadUp, Hush, StopAll, Audition, StopAudition } type;
+        enum class Type : uint8_t { PadDown, PadUp, Hush, StopAll, Audition, PauseAudition, StopAudition } type;
         int pad;
         int value;
+        bool loop = false;
     };
 
     void Trigger(int pad, int velocity);

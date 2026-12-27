@@ -1520,6 +1520,11 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
     if (ImGui::BeginPopupContextItem("##padmenu"))
     {
         ImGui::TextDisabled("Pad %s", PadName(pad).c_str());
+#ifdef SCBEATS_ORANGATOR
+        const SoundInfo* source = m_plugin.Info(p.assetId);
+        if (ImGui::Selectable(source && !source->orangatorPatch.empty() ? "Edit in Orangator..." : "Orangator..."))
+            m_orangatorPad = pad;
+#endif
         if (ImGui::Selectable("Load files from this computer..."))
         {
             m_pick = Pick::AudioFiles;
@@ -1631,10 +1636,21 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
     }
     ImGui::SetItemTooltip("Put audio files from this computer on this pad (and the ones after it). You can also drop files on the pads.");
     bx += PX(98);
-    if (Button("clear", "Clear", bx, cy, PX(60), bh, false, p.HasSound())) m_plugin.ClearPad(pad);
-    bx += PX(66);
+#ifdef SCBEATS_ORANGATOR
+    const auto* source = m_plugin.Info(p.assetId);
+    const bool editable = source && !source->orangatorPatch.empty();
+    if (Button("orangator", "Orangator", bx, cy, PX(88), bh, editable)) m_orangatorPad = pad;
+    ImGui::SetItemTooltip(editable ? "Edit this sound in Orangator" : "Design a new sound for this pad in Orangator");
+    bx += PX(94);
+#endif
+    if (Button("clear", "Clear", bx, cy, PX(54), bh, false, p.HasSound())) m_plugin.ClearPad(pad);
+    bx += PX(60);
     if (p.HasSound() && !p.IsLocalFile())
-        if (Button("page", "Sound page", bx, cy, PX(90), bh)) platform::OpenUrl(CloudSession::SoundPageUrl(p.assetId).c_str());
+    {
+        const float pageW = std::min(PX(90), ix + iw - bx);
+        if (Button("page", pageW < PX(86) ? "Page" : "Sound page", bx, cy, pageW, bh))
+            platform::OpenUrl(CloudSession::SoundPageUrl(p.assetId).c_str());
+    }
     cy += bh + PX(10);
 
     // note and mode
@@ -1791,14 +1807,32 @@ void EditorUi::DrawLcd(float x, float y, float w, float h)
     if (!p.HasSound())
     {
         dl->AddText(m_fontLcd, m_fontLcd->FontSize, ImVec2(x + m, y + PX(28)), Col(kLcdText, 0.5f), "Empty pad");
+#ifdef SCBEATS_ORANGATOR
+        TextClipped(m_fontSmall, x + m, y + PX(52), w - m * 2, 0x5d8aa6, "Open Orangator, load a file or drag a sound here.");
+#else
         TextClipped(m_fontSmall, x + m, y + PX(52), w - m * 2, 0x5d8aa6,
                     "Drag a sound from the browser, drop files here, or double-click a sound in the list.");
+#endif
         return;
     }
     const SoundInfo* s = m_plugin.Info(p.assetId);
     TextClipped(m_fontLcd, x + m, y + PX(26), w - m * 2, kLcdText, SoundTitle(p));
     std::string by;
-    if (p.IsLocalFile())
+    if (s && !s->orangatorPatch.empty())
+    {
+        by = "Orangator 3  ·  Local patch";
+        if (p.IsLocalFile() && ImGui::IsWindowHovered() &&
+            ImGui::IsMouseHoveringRect(ImVec2(x + m, y + PX(46)), ImVec2(x + w - m, y + PX(66))))
+        {
+            ImGui::BeginTooltip();
+            ImGui::TextUnformatted("Rendered WAV");
+            ImGui::PushTextWrapPos(PX(460));
+            ImGui::TextUnformatted(p.assetId.c_str() + 5);
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }
+    else if (p.IsLocalFile())
         by = p.assetId.substr(5);
     else if (s)
         by = s->packTitle.empty() ? s->publisher : s->publisher.empty() ? s->packTitle : s->packTitle + "  ·  " + s->publisher;

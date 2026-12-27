@@ -10,6 +10,10 @@ To install from this zip by hand:
   Standalone:  put "SampleCloud Beats.exe" in any folder and start it. Audio and MIDI devices:
                right-click the title bar (or press Alt+Space) and choose "Audio/MIDI Settings".
 
+If the zip contains an Orangator folder, copy that whole folder alongside the
+CLAP plugin and the standalone EXE. The VST3 folder already includes its copy.
+On the Pads page, choose a pad, press Orangator, then Send to apply the sound.
+
 Then rescan plugins in your DAW.
 
 More: https://github.com/agorka2000-droid/samplecloud-beats#readme
