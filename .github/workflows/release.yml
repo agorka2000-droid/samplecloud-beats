@@ -35,12 +35,15 @@ jobs:
   windows:
     needs: version
     runs-on: windows-2022
+    outputs:
+      orangator: ${{ steps.orangator.outputs.version }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Orangator (the synth the Windows build bundles)
+      - name: Orangator (the current release on sample.cloud, bundled with the Windows build)
+        id: orangator
         shell: pwsh
         run: |
           $dir = "$env:RUNNER_TEMP\orangator"
@@ -194,6 +197,7 @@ jobs:
       contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      ORANGATOR: ${{ needs.windows.outputs.orangator }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -211,7 +215,7 @@ jobs:
           **Windows 10/11 x64**
           - \`SampleCloud-Beats-${VERSION}-windows-x64-setup.exe\`: the installer. It puts the CLAP into \`C:\\Program Files\\Common Files\\CLAP\`, the VST3 into \`C:\\Program Files\\Common Files\\VST3\` and the standalone app into Program Files, with a Start menu entry and an uninstaller. "Install for me only" uses \`%LOCALAPPDATA%\\Programs\\Common\` and needs no admin rights.
           - \`SampleCloud-Beats-${VERSION}-windows-x64.zip\`: the same files to copy by hand (\`INSTALL.txt\`).
-          - Includes the [Orangator 3](https://sample.cloud/orangator) synthesizer: select a pad and press **Orangator** to design its sound. It is free but not open source; the MIT license covers Beats only.
+          - Includes the [Orangator ${ORANGATOR}](https://sample.cloud/orangator) synthesizer: select a pad and press **Orangator** to design its sound. It is free but not open source; the MIT license covers Beats only.
           - Not code-signed: SmartScreen may say "Windows protected your PC". Click **More info**, then **Run anyway**.
 
           **macOS 10.15 or later, Apple Silicon and Intel**

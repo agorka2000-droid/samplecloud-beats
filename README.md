@@ -159,6 +159,10 @@ path for an installed SDK with -DSCBEATS_ORANGATOR_SDK=C:/path/to/Orangator3/sdk
 Set the SDK path to an empty string to disable the editor. For manual installation keep the
 Orangator folder beside the .clap and .exe and inside the VST3 bundle next to its binary.
 
+Release builds on GitHub take the Orangator that sample.cloud/orangator offers at that moment
+(`packaging/windows/get-orangator.ps1`), so rebuilding Beats picks up a new Orangator by itself. A
+local build copies whatever is in SCBEATS_ORANGATOR_RUNTIME each time it builds.
+
 ## Building
 
 CMake 3.21+ with Visual Studio 2022 on Windows or Xcode's command-line tools on macOS; everything
