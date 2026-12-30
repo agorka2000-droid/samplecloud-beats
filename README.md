@@ -97,6 +97,8 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   (whisper, spoken, shout) and the language, up to 200 characters. Ideas: MC shout, whisper. The
   fields come from the model's parameter list on sample.cloud, so new voices and options show up
   without an update of the plugin; "Use this prompt" on a made sound brings its voice back too.
+- **Kit files:** drop a kit (`.json`) anywhere on the window to open it: one saved here, or a kit as the
+  sample.cloud API gives it (`GET /v1/kits/{id}`).
 - **Your own files:** drop WAV, AIFF, FLAC, MP3 or Ogg files onto a pad (several fill the pads after
   it), or load them from the pad's menu.
 - **Kits on sample.cloud:** signed in, **Save** keeps the kit in your account (private, unlisted

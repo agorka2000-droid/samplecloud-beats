@@ -10,6 +10,7 @@
 #   scbeats_test_host       plays notes through the built .clap and checks what comes out (ctest)
 #   scbeats_cloud_check     the kit code against sample.cloud with the signed-in account (by hand)
 #   scbeats_undo_test       undo and redo of the kit (ctest)
+#   scbeats_kit_file_test   opening .json files as kits (ctest)
 #
 # Windows and macOS have the editor; Linux builds without one. On macOS build a universal binary with
 # -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64". Packaging: packaging/windows, packaging/macos.
@@ -17,7 +18,7 @@
 cmake_minimum_required(VERSION 3.21)
 # std::filesystem needs macOS 10.15.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(SampleCloudBeats VERSION 0.3.19 LANGUAGES C CXX)
+project(SampleCloudBeats VERSION 0.3.20 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -245,6 +246,16 @@ if(SCBEATS_BUILD_TESTS)
     endif()
     set_target_properties(scbeats_undo_test PROPERTIES FOLDER tools)
     add_test(NAME scbeats_undo COMMAND scbeats_undo_test)
+
+    add_executable(scbeats_kit_file_test tools/scbeats_kit_file_test.cpp)
+    target_link_libraries(scbeats_kit_file_test PRIVATE SampleCloudBeats-impl samplecloud::samplecloud)
+    target_include_directories(scbeats_kit_file_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    if(WIN32)
+        target_compile_definitions(scbeats_kit_file_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    set_target_properties(scbeats_kit_file_test PROPERTIES FOLDER tools)
+    add_test(NAME scbeats_kit_file COMMAND scbeats_kit_file_test)
+    set_tests_properties(scbeats_kit_file PROPERTIES ENVIRONMENT "SAMPLECLOUD_API=http://127.0.0.1:1")
 
     if(SCBEATS_WITH_ORANGATOR AND SCBEATS_ORANGATOR_RUNTIME)
         add_executable(scbeats_orangator_test tools/scbeats_orangator_test.cpp)

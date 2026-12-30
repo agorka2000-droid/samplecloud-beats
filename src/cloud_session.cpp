@@ -1454,12 +1454,15 @@ void CloudSession::OpenKitFile(const std::string& path)
 {
     m_kitJobs.Post([this, path] {
         std::ifstream f(sc::PathFromUtf8(path), std::ios::binary);
-        nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
-        if (!j.is_object() || !j.contains("kit"))
+        const fs::path name = sc::PathFromUtf8(path);
+        nlohmann::json j = KitFileFromJson(nlohmann::json::parse(f, nullptr, false));
+        if (j.is_null())
         {
-            Update([](View& v) { v.kitMessage = "That file is not a kit."; });
+            Update([&](View& v) { v.kitMessage = sc::PathToUtf8(name.filename()) + " is not a kit."; });
             return;
         }
+        if (!j.contains("title") || j["title"] == "") j["title"] = sc::PathToUtf8(name.stem());
+        Update([](View& v) { v.kitMessage.clear(); });
         Result r{Result::Type::Kit};
         r.kitPath = path;
         r.kitFile = std::move(j);

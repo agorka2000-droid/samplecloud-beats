@@ -191,6 +191,57 @@ KitData KitFromJson(const json& j)
     return k;
 }
 
+json KitFileFromJson(json j)
+{
+    auto hasPads = [](const json& k) {
+        const auto b = k.is_object() ? k.find("banks") : k.end();
+        return k.is_object() && b != k.end() && b->is_array();
+    };
+    if (!j.is_object()) return nullptr;
+    if (const auto kit = j.find("kit"); kit == j.end() || !hasPads(*kit))
+    {
+        if (const auto data = j.find("data"); data != j.end() && hasPads(*data))
+        {
+            // the API's answer. Someone else's kit is not saved over: it starts as a new one
+            json kitData = std::move(*data);
+            j.erase("data");
+            j["kit"] = std::move(kitData);
+            const auto editable = j.find("editable");
+            if (editable == j.end() || !editable->is_boolean() || !editable->get<bool>())
+            {
+                j.erase("id");
+                j.erase("visibility");
+            }
+        }
+        else if (hasPads(j))
+            j = json{{"kit", std::move(j)}};
+        else
+            return nullptr;
+    }
+    // a plugin state names its kit in "meta"
+    if (const auto meta = j.find("meta"); !j.contains("title") && meta != j.end() && meta->is_object()) j["title"] = Str(*meta, "title");
+    for (const char* key : {"title", "visibility", "id"})
+        if (j.contains(key) && !j[key].is_string()) j.erase(key);
+    if (const auto sounds = j.find("sounds"); sounds != j.end() && sounds->is_object())
+    {
+        const json why = j.value("unavailable", json::object());
+        for (auto it = sounds->begin(); it != sounds->end(); ++it)
+        {
+            if (it->is_null()) // the API: this account can't play it
+            {
+                const std::string reason = why.is_object() ? Str(why, it.key().c_str()) : std::string();
+                *it = json{{"unavailable", reason.empty() ? "removed" : reason}};
+            }
+            else if (it->is_object() && it->contains("pack") && (*it)["pack"].is_object())
+            {
+                const std::string title = Str((*it)["pack"], "title");
+                (*it)["pack"] = title;
+            }
+        }
+    }
+    return j;
+}
+
 void CopySound(const Pad& from, Pad& to)
 {
     const int note = to.note;

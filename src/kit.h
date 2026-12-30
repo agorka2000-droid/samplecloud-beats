@@ -97,6 +97,10 @@ KitData EmptyKit();
 nlohmann::json KitToJson(const KitData& kit, bool forServer);
 /// Reads the site's KitData; missing or invalid fields get their defaults.
 KitData KitFromJson(const nlohmann::json& j);
+/// A .json file as a kit file of this plugin ("kit", "title", "visibility", "id", "sounds"). Takes a
+/// kit file, a kit as the sample.cloud API gives it (GET /v1/kits/{id}: the pads are in "data"), the
+/// pads alone ("banks") and a saved plugin state. null when it is none of them.
+nlohmann::json KitFileFromJson(nlohmann::json j);
 
 /// What a pad's sound is: every field but the trigger note (moving and copying between pads).
 void CopySound(const Pad& from, Pad& to);

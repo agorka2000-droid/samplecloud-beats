@@ -714,9 +714,11 @@ void EditorUi::OnFilesDropped(const std::vector<std::string>& paths, float x, fl
 {
     // the file just dragged out, let go over the plugin again: the sound stays where it was dragged from
     if (paths.size() == 1 && paths[0] == m_draggedOut && (m_draggingOut || ImGui::GetTime() - m_draggedOutAt < 5)) return;
-    if (paths.size() == 1 && EndsWith(paths[0], ".json"))
+    // a kit, wherever it is dropped (the first one, should there be more files)
+    if (const auto kit = std::find_if(paths.begin(), paths.end(), [](const std::string& p) { return EndsWith(p, ".json"); }); kit != paths.end())
     {
-        m_plugin.OpenKitFile(paths[0]);
+        m_message.clear(); // the status line is for what comes of it
+        m_plugin.OpenKitFile(*kit);
         return;
     }
     int pad = PadAt(x, y);
@@ -3693,7 +3695,7 @@ void EditorUi::DrawHelp()
                       "Bank A starts at note 36 (C2 here, C1 in some DAWs), the General MIDI kick; a note plays every pad set to it, in any bank.");
     Point("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "
                       "or drag it onto a pad. Right-click one to open its page on sample.cloud or copy the link. "
-                      "Drop audio files from your computer on a pad: several fill the pads after it.");
+                      "Drop audio files from your computer on a pad: several fill the pads after it. A kit (.json) dropped anywhere opens.");
     Point("Into your DAW: drag a sound from the browser out of the window, onto a track in Ableton Live or any program, or into a folder. "
           "It comes as a WAV or AIFF file (set above); a loop at the tempo here, so it fits the bars.");
     Point("Favorites and votes (signed in): the heart saves a sound for you; the thumbs are a public like or dislike. "
