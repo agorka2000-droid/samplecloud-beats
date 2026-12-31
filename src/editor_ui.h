@@ -97,6 +97,8 @@ private:
     void DrawReverbCard(float x, float y, float w, float h);
     void DrawCompCard(float x, float y, float w, float h);
     void DrawStatus(const CloudSession::View& v, float x, float y, float w);
+    void DrawSettings();
+    void DrawGeneralSettings();
     void DrawHelp();
     void HandleKeys();
 
@@ -211,7 +213,10 @@ private:
     std::string m_message;
     double m_messageTime = -10;
     int m_mcpPortEdit = 0; ///< the port field while it is typed in
-    bool m_helpOpen = false;
+    enum class SettingsTab { General, Mcp, Help };
+    bool m_settingsOpen = false; ///< opens the window with the next frame
+    SettingsTab m_settingsTab = SettingsTab::General;
+    std::string m_mcpNote; ///< what the last button on the MCP page did
     bool m_uploadAsk = false, m_uploadAsNew = false, m_rightsConfirmed = false;
     std::string m_saveOverId;           ///< saving over the user's kit of the same name
     CloudSession::KitEntry m_replaceAsk; ///< a kit of the same name: replace it? (id empty: no question)

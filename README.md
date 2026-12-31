@@ -67,7 +67,8 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   or (signed in) add it to your favorites.
 - **Drag sounds into your DAW:** drag a sound from the browser out of the plugin's window onto a
   track in Ableton Live (or any program that takes files, or a folder) on Windows and macOS. It
-  comes as a WAV (16-bit, 24-bit or 32-bit float) or AIFF (16 or 24-bit), set under **?**; a loop is
+  comes as a WAV (16-bit, 24-bit or 32-bit float) or AIFF (16 or 24-bit), set in the
+  settings (the gear); a loop is
   stretched to the tempo of the plugin (the host's with Host), so it fits the project's bars as it
   is, or left as it is, with its tempo in the WAV's acid chunk. The files are kept in
   `Beats/Dragged` beside the sample.cloud library, where projects go on reading them.
@@ -177,7 +178,8 @@ the same as [SampleCloud Chameleon](https://github.com/agorka2000-droid/samplecl
 assistant cannot listen, so Beats renders the pattern for it and describes the sound in numbers and
 a spectrogram.
 
-Turn it on in the **?** window: **AI assistants (MCP server)**. The server listens on `127.0.0.1`
+Turn it on in the settings (the gear at the right end of the top bar), on the page **AI assistants
+(MCP)**: **MCP server**. The server listens on `127.0.0.1`
 only (port 8768 by default; Chameleon has 8767), every request needs the bearer token, and requests
 whose `Host` or `Origin` is not this computer are refused. **Copy the Claude Code command** puts this
 on the clipboard:

@@ -152,6 +152,53 @@ constexpr const char* kUndoTip = "Undo (Ctrl+Z)";
 constexpr const char* kRedoTip = "Redo (Ctrl+Shift+Z or Ctrl+Y)";
 #endif
 
+/// Popups and dialogs are lighter than the window behind them, with an outline and a shadow.
+constexpr uint32_t kPopupColor = 0x2d3138, kPopupBorder = 0x6b7683;
+constexpr float kDialogPadY = 9; ///< above and below a dialog button's text
+
+/// A button in a dialog: taller than ImGui's own.
+bool DialogButton(const char* label, float scale)
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14 * scale, kDialogPadY * scale));
+    const bool clicked = ImGui::Button(label);
+    ImGui::PopStyleVar();
+    return clicked;
+}
+
+/// The outline and shadow of every popup, menu and tooltip that is open, after all are drawn.
+void OutlinePopups(float scale)
+{
+    for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+    {
+        if (!w->Active || w->Hidden || !(w->Flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip))) continue;
+        const ImVec2 a = w->Pos, b(w->Pos.x + w->Size.x, w->Pos.y + w->Size.y);
+        ImDrawList* dl = w->DrawList;
+        dl->PushClipRectFullScreen();
+        constexpr int kRings = 10;
+        for (int i = 1; i <= kRings; ++i)
+        {
+            const float d = float(i) * 1.5f * scale, fade = 1.0f - float(i) / float(kRings + 1);
+            dl->AddRect(ImVec2(a.x - d, a.y - d), ImVec2(b.x + d, b.y + d), Col(0x000000, 0.35f * fade * fade), w->WindowRounding + d, 0, 2.0f * scale);
+        }
+        dl->AddRect(a, b, Col(kPopupBorder), w->WindowRounding, 0, std::max(1.0f, scale));
+        dl->PopClipRect();
+    }
+}
+
+/// A gear with eight teeth, r to their tips.
+void GearIcon(ImDrawList* dl, ImVec2 c, float r, ImU32 col, float thickness)
+{
+    constexpr float kTooth = 6.2831853f / 8;
+    for (int i = 0; i < 8; ++i)
+        for (const auto& [turn, radius] : {std::pair{-0.32f, 0.72f}, {-0.2f, 1.0f}, {0.2f, 1.0f}, {0.32f, 0.72f}})
+        {
+            const float a = (float(i) + turn) * kTooth;
+            dl->PathLineTo(ImVec2(c.x + r * radius * std::cos(a), c.y + r * radius * std::sin(a)));
+        }
+    dl->PathStroke(col, ImDrawFlags_Closed, thickness);
+    dl->AddCircle(c, r * 0.32f, col, 0, thickness);
+}
+
 /// A curved arrow back (undo) or, mirrored, forward (redo), in a box of `size` around c.
 void HistoryArrow(ImDrawList* dl, ImVec2 c, float size, ImU32 col, bool redo, float thickness)
 {
@@ -183,7 +230,11 @@ EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), 
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "fx") == 0) m_view = View::Fx;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "upload") == 0) m_uploadAsk = true;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "favorites") == 0) m_filters.mine = 2;
-    if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "help") == 0) m_helpOpen = true;
+    if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "settings", 8) == 0)
+    {
+        m_settingsOpen = true; // settings:1 the assistants, settings:2 help
+        if (view[8] == ':') m_settingsTab = SettingsTab(std::clamp(std::atoi(view + 9), 0, 2));
+    }
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "filter", 6) == 0)
     {
         m_showFilter = true;
@@ -244,19 +295,20 @@ void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
     st.ScrollbarSize = 10;
     ImVec4* c = st.Colors;
     c[ImGuiCol_Text] = Col4(kTextColor);
-    c[ImGuiCol_TextDisabled] = Col4(kDimColor);
+    c[ImGuiCol_TextDisabled] = Col4(0x8d949c);
     c[ImGuiCol_WindowBg] = Col4(0x1d1f22);
     c[ImGuiCol_ChildBg] = Col4(0, 0);
-    c[ImGuiCol_PopupBg] = Col4(0x1d1f22, 0.98f);
+    c[ImGuiCol_PopupBg] = Col4(kPopupColor);
     c[ImGuiCol_Border] = Col4(0x0b0c0d);
     c[ImGuiCol_FrameBg] = Col4(kWellColor);
     c[ImGuiCol_FrameBgHovered] = Col4(0x1a1c1e);
     c[ImGuiCol_FrameBgActive] = Col4(0x1a1c1e);
-    c[ImGuiCol_Button] = Col4(0x34373c);
-    c[ImGuiCol_ButtonHovered] = Col4(0x41454b);
-    c[ImGuiCol_ButtonActive] = Col4(0x2b2e32);
+    c[ImGuiCol_Button] = Col4(0x434951);
+    c[ImGuiCol_ButtonHovered] = Col4(0x535a64);
+    c[ImGuiCol_ButtonActive] = Col4(0x363b42);
+    c[ImGuiCol_ModalWindowDimBg] = Col4(0x000000, 0.5f);
     c[ImGuiCol_Header] = Col4(0x2b4a63);
-    c[ImGuiCol_HeaderHovered] = Col4(0x2f3439);
+    c[ImGuiCol_HeaderHovered] = Col4(0x40474f);
     c[ImGuiCol_HeaderActive] = Col4(0x2b4a63);
     c[ImGuiCol_Separator] = Col4(0x0b0c0d);
     c[ImGuiCol_ScrollbarBg] = Col4(0, 0);
@@ -618,7 +670,7 @@ void EditorUi::DrawReplaceQuestion()
     ImGui::TextWrapped("You already have a kit with this name on sample.cloud. Replace it with this one, or keep both "
                        "(rename this kit at the top first to tell them apart).");
     ImGui::Spacing();
-    if (ImGui::Button("Replace"))
+    if (DialogButton("Replace", m_scale))
     {
         ImGui::CloseCurrentPopup();
         m_saveOverId = m_replaceId;
@@ -628,14 +680,14 @@ void EditorUi::DrawReplaceQuestion()
         m_saveOverId = over; // for the upload question that may follow
     }
     ImGui::SameLine();
-    if (ImGui::Button("Keep both"))
+    if (DialogButton("Keep both", m_scale))
     {
         ImGui::CloseCurrentPopup();
         m_saveOverId.clear();
         SaveNow(m_replaceAsNew);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+    if (DialogButton("Cancel", m_scale)) ImGui::CloseCurrentPopup();
     ImGui::PopTextWrapPos();
     ImGui::EndPopup();
 }
@@ -664,21 +716,21 @@ void EditorUi::DrawUploadQuestion()
     ImGui::Checkbox("I made these sounds or have the right to share them", &m_rightsConfirmed);
     ImGui::Spacing();
     ImGui::BeginDisabled(!m_rightsConfirmed);
-    if (ImGui::Button("Upload and save"))
+    if (DialogButton("Upload and save", m_scale))
     {
         m_plugin.SaveKit(m_uploadAsNew, true, m_saveOverId);
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Save without them"))
+    if (DialogButton("Save without them", m_scale))
     {
         m_plugin.SaveKit(m_uploadAsNew, false, m_saveOverId);
         ImGui::CloseCurrentPopup();
     }
     ImGui::SetItemTooltip("Those pads are empty in the kit on sample.cloud; here they keep their files.");
     ImGui::SameLine();
-    if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+    if (DialogButton("Cancel", m_scale)) ImGui::CloseCurrentPopup();
     ImGui::PopTextWrapPos();
     ImGui::EndPopup();
 }
@@ -837,7 +889,7 @@ void EditorUi::Frame()
     DrawStatus(v, m, H - statusH, W - m * 2);
     HandleKeys();
     DrawKitsMenu(v);
-    DrawHelp();
+    DrawSettings();
 
     // a sound dragged out of the window: into another program once its file is there
     if (const ImGuiPayload* pl = ImGui::GetDragDropPayload(); pl && pl->IsDataType("SCB_ASSET") && !m_dragOutKey.empty())
@@ -851,6 +903,7 @@ void EditorUi::Frame()
         m_dragOutKey.clear();
 
     ImGui::End();
+    OutlinePopups(m_scale);
     m_v = nullptr;
 }
 
@@ -905,8 +958,8 @@ void EditorUi::DrawDragOutSettings()
     if (ImGui::Checkbox(tempo.c_str(), &d.loopsAtTempo)) changed = true;
     ImGui::SetItemTooltip("On: a loop whose tempo is known is stretched to the tempo of the plugin (the host's with Host), "
                           "so it fits the project's bars as it is. Off: the loop as it is; its tempo is in the file for DAWs that read it.");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Open the folder"))
+    ImGui::Spacing();
+    if (DialogButton("Open the folder", m_scale))
     {
         std::error_code ec;
         std::filesystem::create_directories(samplecloud::PathFromUtf8(CloudSession::ExportsFolder()), ec);
@@ -975,12 +1028,12 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
         std::snprintf(m_title, sizeof m_title, "%s", meta.title.c_str());
         m_titleFor = meta.title;
     }
-    // the right-hand group (visibility, save, share, kits, account) takes this much
-    const float rightW = PX(130 + 8 + 64 + 6 + 62 + 6 + 98 + 6 + 62 + 6 + 86);
+    // the right-hand group (visibility, save, share, kits, account, settings) takes this much
+    const float rightW = PX(30 + 6 + 114 + 8 + 64 + 6 + 56 + 6 + 94 + 6 + 62 + 6 + 86);
     const float rightX = W - PX(14) - rightW;
     const float bpmW = PX(92 + 5 + 50 + 5 + 46);
     const float histW = PX(30 + 4 + 30 + 12); // undo and redo, before the tempo
-    const float titleW = std::clamp(rightX - PX(16) - bpmW - histW - x - PX(150), PX(130), PX(280));
+    const float titleW = std::clamp(rightX - PX(16) - bpmW - histW - x - PX(150), PX(120), PX(280));
     ImGui::SetCursorScreenPos(ImVec2(x, cy - PX(15)));
     ImGui::SetNextItemWidth(titleW);
     ImGui::PushFont(m_fontRegular);
@@ -1032,8 +1085,13 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
     // right side, from the right edge
     float rx = W - PX(14);
     const float bh = PX(32), by = cy - bh * 0.5f;
-    DrawAccount(v, rx - PX(130), by, PX(130));
-    rx -= PX(130) + PX(8);
+    rx -= PX(30);
+    if (Button("settings", "", rx, by, PX(30), bh)) m_settingsOpen = true;
+    ImGui::SetItemTooltip("Settings, AI assistants (MCP) and help");
+    GearIcon(dl, ImVec2(rx + PX(15), by + bh * 0.5f), PX(8), Col(kTextColor), PX(1.5f));
+    rx -= PX(6);
+    DrawAccount(v, rx - PX(114), by, PX(114));
+    rx -= PX(114) + PX(8);
     rx -= PX(64);
     if (Button("kits", "Kits", rx, by, PX(64), bh))
     {
@@ -1043,8 +1101,8 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
     // the menu's arrow
     dl->AddTriangleFilled(ImVec2(rx + PX(50), by + bh * 0.5f - PX(2)), ImVec2(rx + PX(57), by + bh * 0.5f - PX(2)),
                           ImVec2(rx + PX(53.5f), by + bh * 0.5f + PX(3)), Col(0xaab0b7));
-    rx -= PX(6) + PX(62);
-    if (Button("share", "Share", rx, by, PX(62), bh))
+    rx -= PX(6) + PX(56);
+    if (Button("share", "Share", rx, by, PX(56), bh))
     {
         std::string msg;
         if (meta.id.empty())
@@ -1061,8 +1119,8 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
         m_message = msg;
         m_messageTime = ImGui::GetTime();
     }
-    rx -= PX(6) + PX(98);
-    if (Button("saveas", "Save as new", rx, by, PX(98), bh, false, !v.kitBusy)) Save(true);
+    rx -= PX(6) + PX(94);
+    if (Button("saveas", "Save as new", rx, by, PX(94), bh, false, !v.kitBusy)) Save(true);
     rx -= PX(6) + PX(62);
     if (Button("save", v.kitBusy ? "Saving" : "Save", rx, by, PX(62), bh, m_plugin.Dirty(), !v.kitBusy)) Save(false);
     DrawUploadQuestion();
@@ -1167,6 +1225,16 @@ void EditorUi::DrawAccount(const CloudSession::View& v, float x, float y, float 
         // SCBEATS_EDITOR_ANONYMOUS: no account name on screen (screenshots for documentation)
         static const bool anonymous = std::getenv("SCBEATS_EDITOR_ANONYMOUS") != nullptr;
         std::string name = v.userName.empty() || anonymous ? std::string("Signed in") : v.userName;
+        if (TextWidth(m_fontRegular, name.c_str()) > w - PX(12))
+        {
+            // a long name ends in "...", between characters of its UTF-8
+            while (!name.empty() && TextWidth(m_fontRegular, (name + "...").c_str()) > w - PX(12))
+            {
+                while (!name.empty() && (static_cast<unsigned char>(name.back()) & 0xC0) == 0x80) name.pop_back();
+                if (!name.empty()) name.pop_back();
+            }
+            name += "...";
+        }
         if (Button("acct", name.c_str(), x, y, w, h)) ImGui::OpenPopup("account");
         ImGui::SetNextWindowPos(ImVec2(x, y + h + PX(4)));
         if (ImGui::BeginPopup("account"))
@@ -1264,10 +1332,10 @@ void EditorUi::DrawKitsMenu(const CloudSession::View& v)
         list("MY KITS ON SAMPLE.CLOUD", v.myKits, "No kits yet.", true);
     ImGui::Spacing();
     list("ON THIS COMPUTER", v.localKits, "No kit files yet.", true);
-    if (ImGui::SmallButton("Save as a file")) m_plugin.SaveKitFile();
+    if (ImGui::Button("Save as a file")) m_plugin.SaveKitFile();
     ImGui::SetItemTooltip("Save this kit as a file on this computer (sounds from your computer stay on their pads).");
     ImGui::SameLine();
-    if (ImGui::SmallButton("Show folder")) platform::OpenFolder(CloudSession::LocalKitsFolder());
+    if (ImGui::Button("Show folder")) platform::OpenFolder(CloudSession::LocalKitsFolder());
     ImGui::Spacing();
     list("PUBLIC KITS", v.publicKits, "None found.", false);
     if (!v.kitsError.empty()) ImGui::TextColored(Col4(kRedColor), "%s", v.kitsError.c_str());
@@ -1296,14 +1364,14 @@ void EditorUi::DrawKitsMenu(const CloudSession::View& v)
         ImGui::Text("Delete \"%s\"%s?", m_deleteAsk.title.empty() ? "Untitled kit" : m_deleteAsk.title.c_str(),
                     !m_deleteAsk.id.empty() ? " from sample.cloud" : " (the file on this computer)");
         ImGui::TextDisabled("This cannot be undone.");
-        if (ImGui::Button("Delete"))
+        if (DialogButton("Delete", m_scale))
         {
             m_plugin.DeleteKit(m_deleteAsk.id, m_deleteAsk.path);
             m_deleteAsk = {};
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel"))
+        if (DialogButton("Cancel", m_scale))
         {
             m_deleteAsk = {};
             ImGui::CloseCurrentPopup();
@@ -1361,9 +1429,6 @@ void EditorUi::DrawDeck(float x, float y, float w, float h)
         m_plugin.StopAudition();
     }
     ImGui::SetItemTooltip("Stops every sound.");
-    cx += PX(62);
-    if (Button("help", "?", cx, by, PX(28), bh)) m_helpOpen = true;
-    ImGui::SetItemTooltip("Help, and the interface size");
 
     // master volume and meter at the right end
     const float knobD = PX(34);
@@ -3598,62 +3663,71 @@ void EditorUi::DrawCompCard(float x, float y, float w, float h)
 }
 
 // =====================================================================================
-// status, help
+// status, settings, help
 // =====================================================================================
 
 void EditorUi::DrawMcpSettings()
 {
-    auto SetMessage = [this](const char* text) {
-        m_message = text;
-        m_messageTime = ImGui::GetTime();
-    };
     McpSettings s = GetMcpSettings();
     const McpSettings before = s;
-    if (ImGui::Checkbox("AI assistants (MCP server)", &s.enabled) && s.enabled && s.token.empty()) s.token = mcp::NewToken();
-    ImGui::SetItemTooltip("Lets an AI assistant on this computer, such as Claude Code or Codex, search sounds, fill the pads, write and render "
-                          "patterns, and open and save kits. Only programs that have the token can use it.");
+    ImGui::TextWrapped("Lets an AI assistant on this computer, such as Claude Code or Codex, work in Beats: search sounds, fill the pads, "
+                       "write and render patterns, open and save kits. You see every change at once; changes to the pads and the pattern can be undone.");
+    ImGui::Spacing();
+    if (ImGui::Checkbox("MCP server", &s.enabled) && s.enabled && s.token.empty()) s.token = mcp::NewToken();
+    ImGui::SetItemTooltip("Only programs on this computer that have the token can use it.");
     if (s.enabled)
     {
-        ImGui::SameLine();
-        ImGui::TextUnformatted("port");
+        ImGui::SameLine(0, PX(18));
+        ImGui::TextUnformatted("Port");
         ImGui::SameLine();
         if (m_mcpPortEdit == 0) m_mcpPortEdit = s.port;
         ImGui::SetNextItemWidth(PX(60));
         ImGui::InputInt("##mcp-port", &m_mcpPortEdit, 0, 0);
         if (ImGui::IsItemDeactivatedAfterEdit()) s.port = m_mcpPortEdit = std::clamp(m_mcpPortEdit, 1024, 65535);
-        ImGui::SameLine();
         const auto status = mcp::Server::Instance().GetStatus();
         if (!status.running)
             ImGui::TextWrapped("Not running: %s", status.error.empty() ? "starting" : status.error.c_str());
         else if (status.calls == 0)
-            ImGui::TextDisabled("running, no calls yet");
+            ImGui::TextDisabled("Running, no calls yet");
         else
-            ImGui::TextDisabled("running, %llu calls%s%s", static_cast<unsigned long long>(status.calls), status.lastClient.empty() ? "" : ", the last from ",
+            ImGui::TextDisabled("Running, %llu calls%s%s", static_cast<unsigned long long>(status.calls), status.lastClient.empty() ? "" : ", the last from ",
                                 status.lastClient.c_str());
 
         const std::string url = "http://127.0.0.1:" + std::to_string(s.port) + "/mcp";
-        if (ImGui::SmallButton("Copy the Claude Code command"))
-        {
-            ImGui::SetClipboardText(("claude mcp add --transport http beats " + url + " --header \"Authorization: Bearer " + s.token + "\"").c_str());
-            SetMessage("Copied. Run it in a terminal, then start Claude Code.");
-        }
+        auto Copy = [this](const std::string& text, const char* note) {
+            ImGui::SetClipboardText(text.c_str());
+            m_mcpNote = note;
+        };
+        auto Heading = [this](const char* text) {
+            ImGui::Dummy(ImVec2(0, PX(6)));
+            ImGui::PushFont(m_fontLabel);
+            ImGui::TextDisabled("%s", text);
+            ImGui::PopFont();
+        };
+        Heading("CONNECT AN ASSISTANT");
+        if (DialogButton("Copy the Claude Code command", m_scale))
+            Copy("claude mcp add --transport http beats " + url + " --header \"Authorization: Bearer " + s.token + "\"",
+                 "Copied. Run it in a terminal, then start Claude Code.");
         ImGui::SameLine();
         // Codex has no command-line flag for a fixed header: this is the table for its config file
-        if (ImGui::SmallButton("Copy the Codex config"))
-        {
-            ImGui::SetClipboardText(("[mcp_servers.beats]\nurl = \"" + url + "\"\nhttp_headers = { \"Authorization\" = \"Bearer " + s.token + "\" }\n").c_str());
-            SetMessage("Copied. Paste it at the end of .codex/config.toml in your user folder and restart Codex.");
-        }
+        if (DialogButton("Copy the Codex config", m_scale))
+            Copy("[mcp_servers.beats]\nurl = \"" + url + "\"\nhttp_headers = { \"Authorization\" = \"Bearer " + s.token + "\" }\n",
+                 "Copied. Paste it at the end of .codex/config.toml in your user folder and restart Codex.");
+        Heading("OTHER MCP CLIENTS");
+        ImGui::TextWrapped("Streamable HTTP at %s, with the header Authorization: Bearer <token>.", url.c_str());
+        if (DialogButton("Copy the token", m_scale)) Copy(s.token, "Copied.");
         ImGui::SameLine();
-        if (ImGui::SmallButton("Copy the token"))
+        if (DialogButton("New token", m_scale))
         {
-            ImGui::SetClipboardText(s.token.c_str());
-            SetMessage("Copied.");
+            s.token = mcp::NewToken();
+            m_mcpNote = "The old token no longer works: connect your assistants again.";
         }
-        ImGui::SetItemTooltip("For other MCP clients: Streamable HTTP at %s with the header Authorization: Bearer <token>.", url.c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton("New token")) s.token = mcp::NewToken();
         ImGui::SetItemTooltip("Cuts off the assistants that have the old one.");
+        if (!m_mcpNote.empty())
+        {
+            ImGui::Spacing();
+            ImGui::TextWrapped("%s", m_mcpNote.c_str());
+        }
     }
     if (s.enabled == before.enabled && s.port == before.port && s.token == before.token) return;
     SetMcpSettings(s);
@@ -3695,55 +3769,93 @@ void EditorUi::DrawStatus(const CloudSession::View& v, float x, float y, float w
                 right.c_str());
 }
 
-void EditorUi::DrawHelp()
+void EditorUi::DrawSettings()
 {
-    if (m_helpOpen)
+    if (m_settingsOpen)
     {
-        ImGui::OpenPopup("help");
-        m_helpOpen = false;
+        ImGui::OpenPopup("settings");
+        m_settingsOpen = false;
+        m_mcpNote.clear();
     }
     const ImVec2 size = ImGui::GetIO().DisplaySize;
+    // one size for every page, so the tabs stay where they are; smaller in a small window
+    const ImVec2 win(std::min(PX(580), size.x - PX(24)), std::min(PX(520), size.y - PX(24)));
+    ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, size.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(win);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(PX(16), PX(14)));
+    // modal: the rest of the window is dimmed
+    const bool open = ImGui::BeginPopupModal("settings", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    if (!open) return;
+    // a click beside it or Esc closes it all the same
+    const ImVec2 wp = ImGui::GetWindowPos();
+    const bool beside = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsWindowAppearing() &&
+                        !ImGui::IsMouseHoveringRect(wp, ImVec2(wp.x + win.x, wp.y + win.y), false);
+    if (beside || (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsAnyItemActive())) ImGui::CloseCurrentPopup();
+    ImGui::PushFont(m_fontTitle);
+    ImGui::TextUnformatted("Settings");
+    ImGui::PopFont();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float inner = ImGui::GetContentRegionAvail().x, tabH = PX(36);
+    static const char* const kTabs[] = {"General", "AI assistants (MCP)", "Help"};
+    if (const int tab = Segmented("settings-tabs", kTabs, 3, int(m_settingsTab), at.x, at.y, inner, tabH); tab >= 0) m_settingsTab = SettingsTab(tab);
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + tabH + PX(12)));
+    const float buttonH = ImGui::GetFontSize() + PX(kDialogPadY) * 2, footer = buttonH + PX(12);
+    // a page of its own each, with its own scroll position
+    ImGui::BeginChild(kTabs[int(m_settingsTab)], ImVec2(inner, -footer), ImGuiChildFlags_None);
+    ImGui::PushTextWrapPos(0.0f); // wrap at the page's edge
+    switch (m_settingsTab)
+    {
+    case SettingsTab::General: DrawGeneralSettings(); break;
+    case SettingsTab::Mcp: DrawMcpSettings(); break;
+    case SettingsTab::Help: DrawHelp(); break;
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    ImGui::SetCursorPosY(ImGui::GetWindowHeight() - PX(14) - buttonH);
+    if (DialogButton("sample.cloud/pads", m_scale)) platform::OpenUrl("https://sample.cloud/pads");
+    ImGui::SameLine();
+    if (DialogButton("Source code", m_scale)) platform::OpenUrl("https://github.com/agorka2000-droid/samplecloud-beats");
+    ImGui::SameLine();
+    if (DialogButton("Close", m_scale)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+void EditorUi::DrawGeneralSettings()
+{
+    // the interface size, on top of the screen's scale; the same in every instance
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Interface size:");
+    static const double kZooms[] = {1.0, 1.25, 1.5, 1.75, 2.0};
+    static const char* const kZoomNames[] = {"100%", "125%", "150%", "175%", "200%"};
+    int cur = 0;
+    for (int i = 1; i < 5; ++i)
+        if (std::fabs(kZooms[i] - m_plugin.UiZoom()) < std::fabs(kZooms[cur] - m_plugin.UiZoom())) cur = i;
+    for (int i = 0; i < 5; ++i)
+    {
+        ImGui::SameLine();
+        if (ImGui::RadioButton(kZoomNames[i], cur == i) && cur != i) m_plugin.SetUiZoom(kZooms[i]);
+    }
+    ImGui::Spacing();
+    DrawDragOutSettings();
+}
+
+void EditorUi::DrawHelp()
+{
     auto Point = [](const char* text) { // a bullet point that wraps
         ImGui::Bullet();
         ImGui::TextWrapped("%s", text);
     };
-    // as wide as fits the window, and centred in it (also when the window gets smaller)
-    const float pw = std::min(PX(560), size.x - PX(24));
-    ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, size.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(pw, 0));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(pw, size.y - PX(24)));
-    if (!ImGui::BeginPopup("help")) return;
-    ImGui::PushTextWrapPos(0.0f); // wrap at the window's edge
-    ImGui::PushFont(m_fontTitle);
-    ImGui::Text("SampleCloud Beats");
-    ImGui::PopFont();
     ImGui::TextDisabled("The pads of sample.cloud/pads as an instrument plugin.");
     ImGui::Spacing();
-    {
-        // the interface size, on top of the screen's scale; the same in every instance
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Interface size:");
-        static const double kZooms[] = {1.0, 1.25, 1.5, 1.75, 2.0};
-        static const char* const kZoomNames[] = {"100%", "125%", "150%", "175%", "200%"};
-        int cur = 0;
-        for (int i = 1; i < 5; ++i)
-            if (std::fabs(kZooms[i] - m_plugin.UiZoom()) < std::fabs(kZooms[cur] - m_plugin.UiZoom())) cur = i;
-        for (int i = 0; i < 5; ++i)
-        {
-            ImGui::SameLine();
-            if (ImGui::RadioButton(kZoomNames[i], cur == i) && cur != i) m_plugin.SetUiZoom(kZooms[i]);
-        }
-        DrawDragOutSettings();
-        DrawMcpSettings();
-        ImGui::Spacing();
-    }
     Point("Play: click a pad (higher on the pad is louder), the keys Z X C V / A S D F / Q W E R / 1 2 3 4, or MIDI notes. "
                       "Bank A starts at note 36 (C2 here, C1 in some DAWs), the General MIDI kick; a note plays every pad set to it, in any bank.");
     Point("Sounds: click one in the browser to listen, double-click it or press the arrow to put it on the selected pad, "
                       "or drag it onto a pad. Right-click one to open its page on sample.cloud or copy the link. "
                       "Drop audio files from your computer on a pad: several fill the pads after it. A kit (.json) dropped anywhere opens.");
     Point("Into your DAW: drag a sound from the browser out of the window, onto a track in Ableton Live or any program, or into a folder. "
-          "It comes as a WAV or AIFF file (set above); a loop at the tempo here, so it fits the bars.");
+          "It comes as a WAV or AIFF file (set on the General page); a loop at the tempo here, so it fits the bars.");
     Point("Favorites and votes (signed in): the heart saves a sound for you; the thumbs are a public like or dislike. "
                       "Above the list: All sounds, No dislikes (hides what you disliked) or only your Favorites.");
 #ifdef __APPLE__
@@ -3766,14 +3878,6 @@ void EditorUi::DrawHelp()
     Point("Kits: Save keeps the kit on sample.cloud when you are signed in (Private, Unlisted or Public), "
                       "as a file on this computer otherwise; the Kits menu opens both and saves files too. "
                       "Pads with files from your computer can be uploaded with the kit: they stay unlisted and play only in your kits.");
-    ImGui::Spacing();
-    if (ImGui::Button("sample.cloud/pads")) platform::OpenUrl("https://sample.cloud/pads");
-    ImGui::SameLine();
-    if (ImGui::Button("Source code")) platform::OpenUrl("https://github.com/agorka2000-droid/samplecloud-beats");
-    ImGui::SameLine();
-    if (ImGui::Button("Close")) ImGui::CloseCurrentPopup();
-    ImGui::PopTextWrapPos();
-    ImGui::EndPopup();
 }
 
 } // namespace scbeats
