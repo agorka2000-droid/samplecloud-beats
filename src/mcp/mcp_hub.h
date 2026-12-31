@@ -103,6 +103,7 @@ private:
     nlohmann::json UndoRedo(Entry& e, const nlohmann::json& args);
     void Play(Entry& e, const nlohmann::json& args, Reply reply);
     void RenderPattern(Entry& e, const nlohmann::json& args, Reply reply);
+    void RenderNotes(Entry& e, const nlohmann::json& args, Reply reply);
     void RenderPad(Entry& e, const nlohmann::json& args, Reply reply);
     nlohmann::json ReadRender(const nlohmann::json& args);
     void Listen(Entry& e, const nlohmann::json& args, Reply reply);

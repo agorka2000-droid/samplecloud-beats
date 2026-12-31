@@ -106,8 +106,8 @@ bool Engine::PushCommand(const Command& c)
     return true;
 }
 
-void Engine::PadDown(int pad, int velocity) { PushCommand({Command::Type::PadDown, pad, velocity}); }
-void Engine::PadUp(int pad) { PushCommand({Command::Type::PadUp, pad, 0}); }
+void Engine::PadDown(int pad, int velocity, uint32_t hit) { PushCommand({Command::Type::PadDown, pad, velocity, false, hit}); }
+void Engine::PadUp(int pad, uint32_t hit) { PushCommand({Command::Type::PadUp, pad, 0, false, hit}); }
 void Engine::Hush(int pad) { PushCommand({Command::Type::Hush, pad, 0}); }
 void Engine::StopAll() { PushCommand({Command::Type::StopAll, -1, 0}); }
 void Engine::PlayAudition(uint32_t serial, bool loop) { PushCommand({Command::Type::Audition, -1, int(serial), loop}); }
@@ -154,8 +154,8 @@ void Engine::BeginBlock(uint32_t frames, double bpm)
         r = (r + 1) % kCommands;
         switch (c.type)
         {
-        case Command::Type::PadDown: Trigger(c.pad, c.value); break;
-        case Command::Type::PadUp: Untrigger(c.pad); break;
+        case Command::Type::PadDown: Trigger(c.pad, c.value, c.hit); break;
+        case Command::Type::PadUp: Untrigger(c.pad, c.hit); break;
         case Command::Type::Hush:
             for (auto& v : m_voices)
                 if (v.active && v.pad == c.pad) Release(v, 0.03f);
@@ -265,7 +265,7 @@ double Engine::RateOf(const Voice& v) const
     return rate;
 }
 
-void Engine::Trigger(int pad, int velocity)
+void Engine::Trigger(int pad, int velocity, uint32_t hit)
 {
     if (pad < 0 || pad >= kPads) return;
     m_hits[size_t(pad)].fetch_add(1, std::memory_order_relaxed);
@@ -303,14 +303,15 @@ void Engine::Trigger(int pad, int velocity)
     // setTargetAtTime, as on the site)
     v->decayCoef = float(1.0 - std::exp(-1.0 / (double(std::max(0.001f, p.decay)) / 4.0 * m_sr)));
     v->serial = ++m_serial;
+    v->hit = hit;
     UpdateFilters(*v, p, true);
 }
 
-void Engine::Untrigger(int pad)
+void Engine::Untrigger(int pad, uint32_t hit)
 {
     if (!m_current || pad < 0 || pad >= kPads) return;
     for (auto& v : m_voices)
-        if (v.active && v.pad == pad && !m_current->pads[size_t(pad)].PlaysToEnd() && v.stage != Voice::Stage::Release)
+        if (v.active && v.pad == pad && (!hit || v.hit == hit) && !m_current->pads[size_t(pad)].PlaysToEnd() && v.stage != Voice::Stage::Release)
             Release(v, m_current->pads[size_t(pad)].release);
 }
 

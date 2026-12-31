@@ -14,6 +14,7 @@ constexpr uint32_t kBlock = 512;
 constexpr double kQuiet = 3.2e-4;  // -70 dBFS: the tail is over
 constexpr double kPreroll = 0.5;   // silence first: the effects' smoothed settings arrive
 constexpr double kFade = 0.3;      // of a tail that is cut
+constexpr int kEventsAtOnce = 256; // the engine's command queue holds 511
 } // namespace
 
 OfflineResult RenderOffline(const OfflineJob& job, const std::atomic<bool>* cancel)
@@ -49,18 +50,22 @@ OfflineResult RenderOffline(const OfflineJob& job, const std::atomic<bool>* canc
         if (cancel && *cancel) return out;
     }
 
-    // what happens when, in frames; at the same moment a pad is let go before it is hit again
+    // what happens when, in frames; at the same moment a pad is let go before it is hit again. Each
+    // hit has a number: its end lets go of it alone, not of one that overlaps it on the same pad
     struct Event
     {
         long long at;
         bool down;
         int pad, velocity;
+        uint32_t hit;
     };
     std::vector<Event> events;
     for (const auto& h : job.hits)
     {
-        events.push_back({std::llround(h.start * sr), true, h.pad, h.velocity});
-        events.push_back({std::llround((h.start + h.length) * sr), false, h.pad, 0});
+        const uint32_t hit = uint32_t(events.size() / 2 + 1);
+        const long long at = std::llround(h.start * sr);
+        events.push_back({at, true, h.pad, h.velocity, hit});
+        events.push_back({std::max(at + 1, std::llround((h.start + h.length) * sr)), false, h.pad, 0, hit});
     }
     std::stable_sort(events.begin(), events.end(), [](const Event& a, const Event& b) { return a.at != b.at ? a.at < b.at : !a.down && b.down; });
 
@@ -85,10 +90,11 @@ OfflineResult RenderOffline(const OfflineJob& job, const std::atomic<bool>* canc
     {
         if (cancel && *cancel) return {};
         // the engine takes commands at the start of a block: a block ends where something happens
-        while (next < events.size() && events[next].at <= at)
+        for (int queued = 0; next < events.size() && events[next].at <= at;)
         {
             const Event& e = events[next++];
-            e.down ? engine->PadDown(e.pad, e.velocity) : engine->PadUp(e.pad);
+            e.down ? engine->PadDown(e.pad, e.velocity, e.hit) : engine->PadUp(e.pad, e.hit);
+            if (++queued % kEventsAtOnce == 0) engine->BeginBlock(0, job.bpm); // takes them, renders nothing
         }
         long long to = std::min(last, at + kBlock);
         if (at < 0) to = std::min<long long>(to, 0);

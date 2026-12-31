@@ -201,10 +201,10 @@ int main(int argc, char** argv)
     const json init = t.Rpc("initialize", {{"protocolVersion", "2025-06-18"}, {"capabilities", json::object()}, {"clientInfo", {{"name", "test"}, {"version", "1"}}}});
     Check(init.contains("result") && init["result"]["serverInfo"]["name"] == "samplecloud-beats" && !init["result"].value("instructions", "").empty(), "initialize");
     const json list = t.Rpc("tools/list", json::object());
-    bool schemas = list.contains("result") && list["result"]["tools"].size() == 22;
+    bool schemas = list.contains("result") && list["result"]["tools"].size() == 23;
     if (schemas)
         for (const auto& tool : list["result"]["tools"]) schemas = schemas && tool["inputSchema"]["type"] == "object" && !tool.value("description", "").empty();
-    Check(schemas, "22 tools with schemas");
+    Check(schemas, "23 tools with schemas");
 
     // ---- pads
     json r = t.Call("get_status", json::object());
@@ -279,6 +279,42 @@ int main(int argc, char** argv)
     t.Refused("render_pad", {{"pad", "C5"}}, "C5 has no sound");
     t.Refused("render_pattern", {{"mute", {"A1", "A3"}}}, "nothing to play");
     t.Refused("render_pattern", {{"bpm", 20}, {"repeats", 32}}, "at most 120 s");
+
+    // ---- notes with a start and a length of their own: a steady tone on a gate pad
+    WriteWavFloat((dir / "tone.wav").string(), Tone(440, 3, 0.5, 0));
+    t.Call("set_pads", {{"pads", {{{"pad", "B1"}, {"file", (dir / "tone.wav").string()}, {"mode", "gate"}, {"release", 0.01}}}}});
+    auto notes = [&](json list, json more) {
+        more["notes"] = std::move(list);
+        more["spectrogram"] = false;
+        more["sample_rate"] = 48000;
+        if (!more.contains("bpm")) more["bpm"] = 120;
+        r = t.Call("render_notes", more);
+        wav = DecodeAudioFile(r.value("wav", ""), error, true);
+    };
+    auto sounds = [&](double at) { return level(wav, size_t(at * 48000), 480) > 0.05; };
+    // a step is 0.125 s: held 0.25..1.0625 s
+    notes({{{"pad", "B1"}, {"start", 2}, {"length", 6.5}}}, {{"tail_max_s", 0}});
+    Check(wav && wav->Frames() == 96000 && r["end"] == 16 && !sounds(0.2) && sounds(0.26) && sounds(1.04) && !sounds(1.09), "render_notes holds a note for its length, to the end of the bar");
+    notes({{{"pad", "B1"}, {"start", 0.1}, {"length", 0.75}}}, {{"unit", "seconds"}, {"tail_max_s", 0}});
+    Check(wav && wav->Frames() == 40800 && !sounds(0.08) && sounds(0.11) && sounds(0.83), "in seconds, to the end of the last note");
+    notes({{{"pad", "B1"}, {"start", 0}, {"length", 2}}, {{"pad", "B1"}, {"start", 1}, {"length", 2.5}}}, {{"unit", "beats"}, {"tail_max_s", 0}});
+    Check(sounds(0.9) && sounds(1.1) && sounds(1.7) && !sounds(1.8), "a note that ends leaves the one over it on the same pad");
+    // held 1.75..2.25 s in a loop of 2 s: its last 0.25 s are at the start
+    notes({{{"pad", "B1"}, {"start", 14}, {"length", 4}}}, {{"end", 16}, {"loop", true}, {"tail_max_s", 0}});
+    Check(wav && wav->Frames() == 96000 && sounds(0) && sounds(0.23) && !sounds(0.3) && sounds(1.98), "loop: a note held over the end goes on at the start");
+    notes({{{"pad", "A1"}, {"start", 0}, {"length", 0.5}}}, json::object());
+    Check(r["length_has_no_effect_on"]["pads"] == json({"A1"}), "a one shot's length is told to do nothing");
+    json many = json::array();
+    for (int i = 0; i < 1000; ++i) many.push_back({{"pad", "B1"}, {"start", 0}, {"length", 4}});
+    notes(many, {{"tail_max_s", 0}, {"pad_levels", false}});
+    Check(sounds(0.4) && !sounds(0.6), "a thousand notes at one moment all end");
+    t.Refused("render_notes", json::object(), "\"notes\" is a list");
+    t.Refused("render_notes", {{"notes", {{{"pad", "B1"}, {"start", 0}, {"length", 1}}, {{"pad", "B1"}, {"start", 1}}}}}, "note 2: give \"length\"");
+    t.Refused("render_notes", {{"notes", {{{"pad", "B1"}, {"start", 0}, {"length", 0}}}}}, "more than 0");
+    t.Refused("render_notes", {{"notes", {{{"pad", "B1"}, {"start", 8}, {"length", 1}}}}, {"end", 8}}, "at or after");
+    t.Refused("render_notes", {{"notes", {{{"pad", "B1"}, {"start", 0}, {"length", 1}}}}, {"unit", "bars"}}, "steps, beats, seconds");
+    t.Refused("render_notes", {{"notes", {{{"pad", "B1"}, {"start", 0}, {"length", 121}}}}, {"unit", "seconds"}}, "at most 120 s");
+    t.Call("undo", json::object());
 
     raw = t.Raw("read_render", {{"render_id", first}, {"start_s", 0}, {"end_s", 0.5}, {"mono", true}});
     Check(!raw.value("isError", true) && raw["content"][1]["resource"]["mimeType"] == "audio/wav" && json::parse(raw["content"][0].value("text", "{}"))["bytes"].get<int>() == 44 + 48000, "read_render: half a second as a 16-bit WAV");

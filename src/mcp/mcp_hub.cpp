@@ -28,6 +28,7 @@ namespace
 constexpr int kRate = 48000;
 constexpr double kMaxRenderSeconds = 120;
 constexpr double kMaxTail = 10;
+constexpr size_t kMaxNotes = 4096;
 constexpr size_t kKeepRenders = 64;
 constexpr int kLoadTimeoutMs = 60000;
 constexpr int kRenderTimeoutMs = 55000; // both fit into the server's kCallTimeoutMs
@@ -688,6 +689,7 @@ void McpHub::Dispatch(const std::string& name, const json& args, Reply reply)
         if (name == "undo") return reply(Ok(UndoRedo(e, args)));
         if (name == "play") return Play(e, args, reply);
         if (name == "render_pattern") return RenderPattern(e, args, reply);
+        if (name == "render_notes") return RenderNotes(e, args, reply);
         if (name == "render_pad") return RenderPad(e, args, reply);
         if (name == "listen") return Listen(e, args, reply);
         reply(mcp::ToolError("unknown tool: " + name));
@@ -1421,6 +1423,93 @@ void McpHub::RenderPattern(Entry& e, const json& args, Reply reply)
     RunRender(e, args, std::move(plan), reply);
 }
 
+void McpHub::RenderNotes(Entry& e, const json& args, Reply reply)
+{
+    CheckKeys(args, {"notes", "unit", "end", "bpm", "repeats", "loop", "effects", "tail_max_s", "pad_levels", "spectrogram", "sample_rate"});
+    BeatsPlugin& b = *e.plugin;
+    const double bpm = ArgNumber(args, "bpm", b.EffectiveBpm(), kMinBpm, kMaxBpm);
+    static const char* const kUnits[] = {"steps", "beats", "seconds"};
+    const json unitName = Arg(args, "unit") ? args["unit"] : json("steps");
+    OneOf(unitName, "unit", kUnits);
+    const double beat = 60.0 / bpm;
+    const double unit = unitName == "steps" ? beat / kStepsPerBeat : unitName == "beats" ? beat : 1.0; // seconds
+    const json* notes = Arg(args, "notes");
+    if (!notes || !notes->is_array() || notes->empty()) Fail("\"notes\" is a list: [{\"pad\": \"B1\", \"start\": 0, \"length\": 6}]");
+    if (notes->size() > kMaxNotes) Fail("at most " + std::to_string(kMaxNotes) + " notes in one render");
+
+    std::vector<PadHit> hits;
+    double lastStart = 0, lastEnd = 0;
+    std::set<int> toEnd;
+    for (size_t i = 0; i < notes->size(); ++i)
+    {
+        const json& n = (*notes)[i];
+        try
+        {
+            if (!n.is_object()) Fail("a note is an object with pad, start and length");
+            CheckKeys(n, {"pad", "start", "length", "velocity"});
+            for (const char* key : {"pad", "start", "length"})
+                if (!Arg(n, key)) Fail(std::string("give \"") + key + "\"");
+            PadHit h;
+            h.pad = PadArg(n["pad"], "pad");
+            h.start = ArgNumber(n, "start", 0, 0, 1e6) * unit;
+            h.length = ArgNumber(n, "length", 0, 0, 1e6) * unit;
+            if (h.length <= 0) Fail("\"length\" is more than 0");
+            h.velocity = ArgInt(n, "velocity", 100, 1, 127);
+            lastStart = std::max(lastStart, h.start);
+            lastEnd = std::max(lastEnd, h.start + h.length);
+            if (const Pad& p = b.Kit().pads[size_t(h.pad)]; p.HasSound() && p.PlaysToEnd()) toEnd.insert(h.pad);
+            hits.push_back(h);
+        }
+        catch (const std::exception& ex)
+        {
+            Fail("note " + std::to_string(i + 1) + ": " + ex.what());
+        }
+    }
+    std::stable_sort(hits.begin(), hits.end(), [](const PadHit& x, const PadHit& y) { return x.start < y.start; });
+
+    // to the end of the last note; in steps and beats to the end of its bar
+    const double bar = 4 * beat;
+    double once = unitName == "seconds" ? lastEnd : std::max(1.0, std::ceil(lastEnd / bar - 1e-9)) * bar;
+    if (Arg(args, "end")) once = ArgNumber(args, "end", 0, 0, 1e6) * unit;
+    if (once < 0.02) Fail("\"end\" is too early: a render is at least 0.02 s");
+    if (lastStart >= once - 1e-9) Fail("a note starts at or after \"end\"");
+    const int repeats = ArgInt(args, "repeats", 1, 1, 32);
+    const bool loop = ArgFlag(args, "loop", false);
+    const double tail = ArgNumber(args, "tail_max_s", 4, 0, kMaxTail);
+    if (once * repeats > kMaxRenderSeconds) Fail("that is " + std::to_string(int(std::ceil(once * repeats))) + " s; a render is at most 120 s");
+    // a loop: notes held over its end, and the tails, go on over its start
+    const double over = std::max(0.0, lastEnd - once);
+    const double lead = loop ? std::ceil((std::max(tail, 0.1) + over) / once - 1e-9) : 0;
+    if ((lead + repeats) * once > 3 * kMaxRenderSeconds || (lead + repeats) * double(hits.size()) > 200000) Fail("too much for one loop: shorter notes, fewer of them, or a smaller tail_max_s");
+
+    RenderPlan plan;
+    for (int t = 0; t < int(lead) + repeats; ++t)
+        for (PadHit h : hits)
+        {
+            h.start += t * once;
+            plan.job.hits.push_back(h);
+        }
+    // hits of a turn never start after the next one: the order in time holds
+    plan.job.skip = lead * once;
+    plan.job.seconds = repeats * once;
+    plan.job.tailMax = loop ? 0 : tail;
+    plan.job.bpm = bpm;
+    plan.effects = ArgFlag(args, "effects", true);
+    plan.padLevels = ArgFlag(args, "pad_levels", true);
+    plan.once = hits;
+    plan.onceSeconds = once;
+    const double beats = once * repeats / beat;
+    if (loop && beats > 0.5 && std::fabs(beats - std::round(beats)) < 1e-6) plan.loopBeats = std::round(beats);
+    plan.info = {{"bpm", Round(bpm, 3)}, {"repeats", repeats}, {"loop", loop}, {"notes", hits.size()}, {"unit", unitName}, {"end", Round(once / unit, 4)}, {"seconds", Round(once * repeats, 4)}};
+    if (!toEnd.empty())
+    {
+        json pads = json::array();
+        for (int p : toEnd) pads.push_back(PadName(p));
+        plan.info["length_has_no_effect_on"] = {{"pads", pads}, {"why", "mode oneshot or mono plays to the sound's end; set_pads mode gate or loop to hold notes"}};
+    }
+    RunRender(e, args, std::move(plan), reply);
+}
+
 void McpHub::RenderPad(Entry& e, const json& args, Reply reply)
 {
     CheckKeys(args, {"pad", "velocity", "seconds", "bpm", "effects", "tail_max_s", "spectrogram", "sample_rate"});
@@ -1605,7 +1694,8 @@ const char* McpHub::Instructions()
            "choke group.\n"
            "Loops: a loop's own bpm is known (search_sounds shows it). It plays at its own speed unless the pad's sync is set: stretch or slice "
            "keep the pitch, slice suits drums, pitch works like a record. In a pattern put a loop on a pad in mode mono with one step at the "
-           "start: gate and loop pads stop after one step. goes_with finds loops that fit another loop's tempo and key.\n"
+           "start: a pattern holds every note for 0.9 of a step, so gate and loop pads stop then. For held notes (bass, chords, pads, melodies) "
+           "use render_notes, where each note has its own start and length. goes_with finds loops that fit another loop's tempo and key.\n"
            "Beats itself has no sequencer: the pattern is saved in the kit, plays on https://sample.cloud/pads, and render_pattern turns it into "
            "a WAV (loop: true gives a seamless one) that the user can drag into the DAW from the path given.\n"
            "Every change to pads or the pattern is an undo step the user sees at once. Save only when the user wants it; visibility public "
@@ -1778,6 +1868,26 @@ json McpHub::Tools()
                               "sample_rate": {"type": "integer", "minimum": 22050, "maximum": 192000}})J")
                              .c_str(),
                          none, true));
+    tools.push_back(tool("render_notes", "Render notes",
+                         "Plays a list of notes, each with its own start and length, through the pads and effects offline: held basses, chords and melodies, or "
+                         "hits off the grid, which a step pattern cannot say. Answers like render_pattern and does not change the kit. The length counts for pads "
+                         "in mode gate or loop (loop also holds a note longer than its sound); oneshot and mono pads play to their end. A pad plays at the one "
+                         "pitch its tune gives, so a melody takes a pad per pitch.",
+                         R"J({"notes": {"type": "array", "minItems": 1, "maxItems": 4096, "description": "[{\"pad\": \"B1\", \"start\": 0, \"length\": 6}, {\"pad\": \"B2\", \"start\": 6.5, \"length\": 9.5, \"velocity\": 80}]; fractions are fine, notes may overlap, also on one pad",
+                                  "items": {"type": "object", "additionalProperties": false, "required": ["pad", "start", "length"], "properties": {
+                                      "pad": {"type": "string"}, "start": {"type": "number", "minimum": 0}, "length": {"type": "number", "exclusiveMinimum": 0},
+                                      "velocity": {"type": "integer", "minimum": 1, "maximum": 127, "description": "default 100"}}}},
+                              "unit": {"type": "string", "enum": ["steps", "beats", "seconds"], "description": "of start, length and end; default steps, 16ths as in a pattern (a bar of 4/4 is 16)"},
+                              "end": {"type": "number", "exclusiveMinimum": 0, "description": "where the piece ends or loops; default: the end of the last note's bar, with seconds the end of the last note"},
+                              "bpm": {"type": "number", "minimum": 20, "maximum": 300, "description": "default: the tempo Beats plays at"},
+                              "repeats": {"type": "integer", "minimum": 1, "maximum": 32},
+                              "loop": {"type": "boolean", "description": "a seamless loop: exactly up to end, with notes held over it and the tails over the start"},
+                              "effects": {"type": "boolean", "description": "default true; false: without effects and sends"},
+                              "tail_max_s": {"type": "number", "minimum": 0, "maximum": 10, "description": "how long the sounds may ring on after the end, default 4"},
+                              "pad_levels": {"type": "boolean", "description": "default true"},
+                              "spectrogram": {"type": "boolean", "description": "default true"},
+                              "sample_rate": {"type": "integer", "minimum": 22050, "maximum": 192000}})J",
+                         json::array({"notes"}), true));
     tools.push_back(tool("render_pad", "Render one pad", "One hit of a pad, rendered and analyzed like render_pattern: what its sound and settings do.",
                          R"J({"pad": {"type": "string"}, "velocity": {"type": "integer", "minimum": 1, "maximum": 127},
                               "seconds": {"type": "number", "minimum": 0.01, "maximum": 30, "description": "how long it is held, default 0.5 (gate and loop pads stop then)"},

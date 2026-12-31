@@ -211,6 +211,7 @@ and gets the server when the first one closes.
 | `set_pads`, `move_pad` | sounds (catalog ids or files) and any settings on up to 64 pads at once, as one undo step; waits until they are loaded |
 | `set_pattern` | the kit's step pattern, `{"A1": "x...\|x...\|x...\|x..o"}` or velocities, length and swing: the one [sample.cloud/pads](https://sample.cloud/pads) plays |
 | `render_pattern` | the pattern (or one given in the call, up to 256 steps) through the pads and effects, offline: a WAV, each pad's level, an analysis and a spectrogram. `loop` makes a seamless loop, `solo` / `mute` / `effects` / `bpm` / `repeats` do what they say |
+| `render_notes` | a list of notes, each with its own `start` and `length` (16ths, beats or seconds; fractions and overlaps are fine), rendered the same way: held basses, chords and melodies. A pattern holds every note for 0.9 of a step. The length counts for pads in mode gate or loop |
 | `render_pad` | one hit of a pad, the same way |
 | `read_render` | a render's audio in the answer; renders are also MCP resources `beats://renders/<id>.wav` (the newest 64) |
 | `listen` | what a render sounds like to sample.cloud's sound model, and the most similar sounds (needs the sign-in) |

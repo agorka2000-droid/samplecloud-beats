@@ -92,8 +92,10 @@ public:
     const Program* Latest() const { return m_latest; }
 
     // commands from the editor (main thread; reach the audio thread with its next block)
-    void PadDown(int pad, int velocity);
-    void PadUp(int pad);
+    /// hit: a number for this hit, so that PadUp can end it alone; 0: none.
+    void PadDown(int pad, int velocity, uint32_t hit = 0);
+    /// Lets the pad go: the hit with this number, or (0) every one.
+    void PadUp(int pad, uint32_t hit = 0);
     /// Stops the pad's sounds quickly (before listening to a new cut).
     void Hush(int pad);
     void StopAll();
@@ -142,6 +144,7 @@ private:
         enum class Stage : uint8_t { Attack, Decay, Release } stage = Stage::Attack;
         float env = 0, level = 0, attackStep = 0, decayCoef = 0, sustain = 1, releaseStep = 0;
         uint64_t serial = 0;
+        uint32_t hit = 0; ///< PadDown's number
         Biquad hp, lp;
         bool hpOn = false, lpOn = false;
         float hpHz = 0, hpQ = 0, lpHz = 0, lpQ = 0; ///< what the coefficients were made for
@@ -153,10 +156,11 @@ private:
         int pad;
         int value;
         bool loop = false;
+        uint32_t hit = 0;
     };
 
-    void Trigger(int pad, int velocity);
-    void Untrigger(int pad);
+    void Trigger(int pad, int velocity, uint32_t hit = 0);
+    void Untrigger(int pad, uint32_t hit = 0);
     void Release(Voice& v, float seconds);
     /// The voice's filters follow its pad (also while it plays); reset clears their memory.
     void UpdateFilters(Voice& v, const Pad& p, bool reset);
