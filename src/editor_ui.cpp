@@ -273,6 +273,7 @@ void EditorUi::SetupFontsAndStyle(float scale, float rasterizerDensity)
     };
     m_fontRegular = addFont(embedded::FontRegular(), 16.0f);
     m_fontSmall = addFont(embedded::FontRegular(), 14.0f);
+    m_fontSettings = addFont(embedded::FontRegular(), 18.0f);
     m_fontTitle = addFont(embedded::FontMedium(), 22.0f);
     m_fontLabel = addFont(embedded::FontSemiBold(), 12.5f);
     m_fontLcd = addFont(embedded::FontMedium(), 18.0f);
@@ -393,7 +394,7 @@ bool EditorUi::Button(const char* id, const char* label, float x, float y, float
     return clicked;
 }
 
-int EditorUi::Segmented(const char* id, const char* const* labels, int count, int current, float x, float y, float w, float h)
+int EditorUi::Segmented(const char* id, const char* const* labels, int count, int current, float x, float y, float w, float h, ImFont* font)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     Well(x, y, w, h, 5);
@@ -416,7 +417,7 @@ int EditorUi::Segmented(const char* id, const char* const* labels, int count, in
         }
         else if (hovered)
             dl->AddRectFilled(a, b, Col(0xffffff, 0.05f), PX(4));
-        ImFont* f = m_fontSmall;
+        ImFont* f = font ? font : m_fontSmall;
         const float tw = TextWidth(f, labels[i]);
         dl->AddText(f, f->FontSize, ImVec2(std::round(sx + (sw - tw) * 0.5f), std::round(y + (h - f->FontSize) * 0.5f)),
                     Col(i == current ? kAccent : hovered ? kTextColor : 0xaab0b7), labels[i]);
@@ -3681,7 +3682,7 @@ void EditorUi::DrawMcpSettings()
         ImGui::TextUnformatted("Port");
         ImGui::SameLine();
         if (m_mcpPortEdit == 0) m_mcpPortEdit = s.port;
-        ImGui::SetNextItemWidth(PX(60));
+        ImGui::SetNextItemWidth(PX(68));
         ImGui::InputInt("##mcp-port", &m_mcpPortEdit, 0, 0);
         if (ImGui::IsItemDeactivatedAfterEdit()) s.port = m_mcpPortEdit = std::clamp(m_mcpPortEdit, 1024, 65535);
         const auto status = mcp::Server::Instance().GetStatus();
@@ -3700,7 +3701,7 @@ void EditorUi::DrawMcpSettings()
         };
         auto Heading = [this](const char* text) {
             ImGui::Dummy(ImVec2(0, PX(6)));
-            ImGui::PushFont(m_fontLabel);
+            ImGui::PushFont(m_fontSmall);
             ImGui::TextDisabled("%s", text);
             ImGui::PopFont();
         };
@@ -3779,7 +3780,7 @@ void EditorUi::DrawSettings()
     }
     const ImVec2 size = ImGui::GetIO().DisplaySize;
     // one size for every page, so the tabs stay where they are; smaller in a small window
-    const ImVec2 win(std::min(PX(580), size.x - PX(24)), std::min(PX(520), size.y - PX(24)));
+    const ImVec2 win(std::min(PX(660), size.x - PX(24)), std::min(PX(580), size.y - PX(24)));
     ImGui::SetNextWindowPos(ImVec2(size.x * 0.5f, size.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(win);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(PX(16), PX(14)));
@@ -3796,10 +3797,11 @@ void EditorUi::DrawSettings()
     ImGui::PushFont(m_fontTitle);
     ImGui::TextUnformatted("Settings");
     ImGui::PopFont();
+    ImGui::PushFont(m_fontSettings);
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float inner = ImGui::GetContentRegionAvail().x, tabH = PX(36);
     static const char* const kTabs[] = {"General", "AI assistants (MCP)", "Help"};
-    if (const int tab = Segmented("settings-tabs", kTabs, 3, int(m_settingsTab), at.x, at.y, inner, tabH); tab >= 0) m_settingsTab = SettingsTab(tab);
+    if (const int tab = Segmented("settings-tabs", kTabs, 3, int(m_settingsTab), at.x, at.y, inner, tabH, m_fontRegular); tab >= 0) m_settingsTab = SettingsTab(tab);
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + tabH + PX(12)));
     const float buttonH = ImGui::GetFontSize() + PX(kDialogPadY) * 2, footer = buttonH + PX(12);
     // a page of its own each, with its own scroll position
@@ -3819,6 +3821,7 @@ void EditorUi::DrawSettings()
     if (DialogButton("Source code", m_scale)) platform::OpenUrl("https://github.com/agorka2000-droid/samplecloud-beats");
     ImGui::SameLine();
     if (DialogButton("Close", m_scale)) ImGui::CloseCurrentPopup();
+    ImGui::PopFont();
     ImGui::EndPopup();
 }
 

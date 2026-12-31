@@ -114,7 +114,7 @@ private:
     void PadKnob(const char* id, const char* label, float x, float y, float w, float diameter, float value, float def, float (*toNorm)(float),
                  float (*fromNorm)(float), void (*set)(Pad&, float), const std::string& valueText, float wheelStep = 0.025f);
     /// Buttons side by side; returns the index clicked, or -1.
-    int Segmented(const char* id, const char* const* labels, int count, int current, float x, float y, float w, float h);
+    int Segmented(const char* id, const char* const* labels, int count, int current, float x, float y, float w, float h, ImFont* font = nullptr);
     bool Button(const char* id, const char* label, float x, float y, float w, float h, bool active = false, bool enabled = true);
     /// An engraved section label.
     void Engrave(float x, float y, const char* text);
@@ -141,6 +141,7 @@ private:
     float m_scale = 1.0f;
     ImFont* m_fontRegular = nullptr;
     ImFont* m_fontSmall = nullptr;
+    ImFont* m_fontSettings = nullptr; ///< the settings window: a bit larger than the rest
     ImFont* m_fontTitle = nullptr;
     ImFont* m_fontLabel = nullptr;
     ImFont* m_fontLcd = nullptr;
