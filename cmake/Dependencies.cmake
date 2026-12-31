@@ -6,7 +6,8 @@
 #   samplecloud   samplecloud-cpp (MIT), the sample.cloud API client; it fetches nlohmann/json (MIT)
 #                 and uses libcurl on macOS and Linux
 #   dr_libs       mackron/dr_libs (public domain / MIT-0): WAV, AIFF, FLAC and MP3 decoding
-#   stb           nothings/stb (public domain / MIT): stb_vorbis for Ogg Vorbis
+#   stb           nothings/stb (public domain / MIT): stb_vorbis for Ogg Vorbis, stb_image_write for PNG
+#   cpp-httplib   yhirose/cpp-httplib (MIT), the HTTP server of the MCP server (localhost only)
 #
 # Offline builds: FETCHCONTENT_SOURCE_DIR_<NAME> pointing at local checkouts, CLAP_SDK_ROOT and
 # VST3_SDK_ROOT, and CLAP_WRAPPER_DOWNLOAD_DEPENDENCIES=OFF.
@@ -48,6 +49,19 @@ FetchContent_Declare(stb
     GIT_TAG 1da9ade1e66195252114f5da497f244704a6c58d
     SOURCE_SUBDIR no-cmake)
 FetchContent_MakeAvailable(dr_libs stb)
+
+# --- cpp-httplib (one header; the MCP server's HTTP on localhost, no TLS) ---
+FetchContent_Declare(httplib
+    URL https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.63.0.tar.gz
+    URL_HASH SHA256=44ab42e16926e95f7641d286bc90d739ab1c16886114d7cc5bc7a9f905c5edf8
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR no-cmake) # the header only
+FetchContent_MakeAvailable(httplib)
+add_library(scbeats_httplib INTERFACE)
+target_include_directories(scbeats_httplib SYSTEM INTERFACE ${httplib_SOURCE_DIR})
+if(WIN32)
+    target_link_libraries(scbeats_httplib INTERFACE ws2_32)
+endif()
 
 # --- Dear ImGui ---
 FetchContent_Declare(imgui

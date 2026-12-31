@@ -53,6 +53,7 @@ dep_license samplecloud-cpp "$build/_deps/samplecloud-src"
 dep_license nlohmann-json "$build/_deps/nlohmann_json-src"
 dep_license dr_libs "$build/_deps/dr_libs-src"
 dep_license stb "$build/_deps/stb-src"
+dep_license cpp-httplib "$build/_deps/httplib-src"
 dep_license ibm-plex "$repo/resources/fonts"
 
 # --- ad-hoc signatures ---

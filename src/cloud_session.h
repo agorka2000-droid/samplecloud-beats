@@ -310,6 +310,18 @@ public:
     static std::string ExportsFolder();
 
     std::vector<Result> TakeResults();
+    /// A kit as JSON (KitFileFromJson's forms) opened like a file. False when it is not a kit.
+    bool OpenKitJson(nlohmann::json kit);
+    static std::vector<KitEntry> LocalKits();
+
+    /// The shared client, for one-off calls outside the editor (MCP). Its calls block.
+    std::shared_ptr<samplecloud::Client> Client() const { return m_client; }
+    /// What went wrong, in words for the user.
+    static std::string Describe(const samplecloud::Error& e);
+    /// UTF-8, "Beats" beside the sample.cloud library: the cache, kits, dragged files.
+    static std::string DataFolderPath();
+    /// What a pad keeps about a sound of the catalog.
+    static SoundInfo InfoFrom(const samplecloud::Asset& a);
 
     static std::string SoundPageUrl(const std::string& assetId);
     static std::string RightsUrl(const std::string& assetId);

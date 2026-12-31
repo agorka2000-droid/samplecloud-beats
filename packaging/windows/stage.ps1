@@ -58,6 +58,7 @@ try {
         'nlohmann-json'   = Get-Candidates 'nlohmann_json' @()
         'dr_libs'         = Get-Candidates 'dr_libs' @()
         'stb'             = Get-Candidates 'stb' @()
+        'cpp-httplib'     = Get-Candidates 'httplib' @()
         'ibm-plex'        = @('resources/fonts')
     }
     foreach ($d in $deps.GetEnumerator()) {

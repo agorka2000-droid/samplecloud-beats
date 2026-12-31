@@ -69,6 +69,9 @@ public:
     /// Changes a pad (marks the kit unsaved; the change reaches sounds playing now). Quick edits of
     /// the same pad (a knob drag, a few clicks) are one undo step, unless newStep.
     void EditPad(int pad, const std::function<void(Pad&)>& edit, bool newStep = false);
+    /// Changes the pads or the pattern (KitData::extra) in one undo step, without playing anything;
+    /// info: what is known about sounds that are new. False when nothing changed.
+    bool ChangeKit(const std::string& key, const std::function<void(KitData&)>& edit, std::map<std::string, SoundInfo> info = {});
     /// Puts a catalog sound on a pad (markers reset: a new sound plays whole) and plays it.
     void AssignSound(int pad, const std::string& assetId, const SoundInfo& info);
     /// Audio files from this computer fill the pad and the ones after it in its bank. Returns how
@@ -92,6 +95,8 @@ public:
     void SaveKit(bool asNew, bool uploadFiles = false, const std::string& overId = {});
     /// Saves the kit as a file on this computer.
     void SaveKitFile();
+    /// Counts finished saves (the MCP server waits for one).
+    uint64_t KitSaves() const { return m_kitSaves; }
     /// Pads playing files from this computer.
     int LocalFilePads() const;
     void DeleteKit();
@@ -156,6 +161,9 @@ public:
     /// The editor window found its monitor's scale (Windows: DPI / 96).
     void OnSystemScale(double scale);
     const clap_host* Host() const { return m_host; }
+    bool EditorOpen() const { return m_editor != nullptr; }
+    /// The host's sample rate, 0 before it activated the plugin.
+    double SampleRate() const { return m_active ? m_sampleRate : 0; }
 
     // for the test host and tools
     bool StateSaveToString(std::string& out);
@@ -209,7 +217,7 @@ private:
     struct UndoStep
     {
         KitData kit;
-        std::string key; ///< "pad:<n>", "volume", "bpm", "sound", "move", "files"
+        std::string key; ///< "pad:<n>", "volume", "bpm", "sound", "move", "files", "pads", "pattern"
     };
     std::deque<UndoStep> m_undo, m_redo;
     std::string m_undoKey; ///< the last step's, while edits may still join it
@@ -244,6 +252,7 @@ private:
     // the kit (main thread)
     KitData m_kit = EmptyKit();
     uint64_t m_kitGeneration = 0;
+    uint64_t m_kitSaves = 0;
     KitMeta m_meta;
     std::map<std::string, SoundInfo> m_info;
     bool m_dirty = false;

@@ -127,7 +127,6 @@ private:
     std::string SoundTitle(const Pad& p) const;
     int PadAt(float x, float y) const;
     void AssignAsset(int pad, const samplecloud::Asset& a);
-    SoundInfo InfoFrom(const samplecloud::Asset& a) const;
     void Tap();
     /// Save / Save as new: asks first whether to upload the pads' own files.
     void Save(bool asNew);
@@ -151,6 +150,7 @@ private:
     CloudSession::ExportRequest ExportFor(const samplecloud::Asset& a) const;
     std::string DragOutStatus(const CloudSession::View& v, const std::string& key, bool* ready) const;
     void DrawDragOutSettings();
+    void DrawMcpSettings();
     std::string m_dragOutKey;     ///< the file the sound being dragged becomes
     std::string m_dragOutPath;    ///< ready, the pointer left the window: dragged out after the frame
     bool m_draggingOut = false;   ///< the system's drag runs
@@ -210,6 +210,7 @@ private:
     double m_shareCopied = -10;
     std::string m_message;
     double m_messageTime = -10;
+    int m_mcpPortEdit = 0; ///< the port field while it is typed in
     bool m_helpOpen = false;
     bool m_uploadAsk = false, m_uploadAsNew = false, m_rightsConfirmed = false;
     std::string m_saveOverId;           ///< saving over the user's kit of the same name

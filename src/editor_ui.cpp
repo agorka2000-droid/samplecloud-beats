@@ -5,8 +5,11 @@
 #include "editor_platform.h"
 #include "embedded_files.h"
 #include "fx.h"
+#include "mcp/mcp_hub.h"
+#include "mcp/mcp_server.h"
 #include "params.h"
 #include "plugin_info.h"
+#include "settings.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -543,27 +546,10 @@ int EditorUi::PadAt(float x, float y) const
     return -1;
 }
 
-SoundInfo EditorUi::InfoFrom(const samplecloud::Asset& a) const
-{
-    SoundInfo s;
-    s.title = a.title;
-    s.packTitle = a.pack ? a.pack->title : std::string();
-    s.publisher = a.publisherName;
-    s.sampleType = a.sampleType;
-    s.bpm = a.bpm;
-    s.key = a.key;
-    s.durationMs = a.durationMs;
-    s.sizeBytes = a.downloadSizeBytes;
-    s.previewUrl = a.previewMp3Url;
-    s.audioUrl = a.webAudioUrl; // the full sound, also without signing in
-    s.instrumentPaths = a.instruments; // paths: drums/kick
-    return s;
-}
-
 void EditorUi::AssignAsset(int pad, const samplecloud::Asset& a)
 {
     m_plugin.StopAudition();
-    m_plugin.AssignSound(pad, a.id, InfoFrom(a));
+    m_plugin.AssignSound(pad, a.id, CloudSession::InfoFrom(a));
 }
 
 namespace
@@ -873,7 +859,7 @@ CloudSession::ExportRequest EditorUi::ExportFor(const samplecloud::Asset& a) con
     const DragOutSettings d = m_plugin.DragOut();
     CloudSession::ExportRequest r;
     r.assetId = a.id;
-    r.info = InfoFrom(a);
+    r.info = CloudSession::InfoFrom(a);
     r.format = d.format;
     r.bpm = d.loopsAtTempo ? m_plugin.EffectiveBpm() : 0;
     return r;
@@ -3615,6 +3601,65 @@ void EditorUi::DrawCompCard(float x, float y, float w, float h)
 // status, help
 // =====================================================================================
 
+void EditorUi::DrawMcpSettings()
+{
+    auto SetMessage = [this](const char* text) {
+        m_message = text;
+        m_messageTime = ImGui::GetTime();
+    };
+    McpSettings s = GetMcpSettings();
+    const McpSettings before = s;
+    if (ImGui::Checkbox("AI assistants (MCP server)", &s.enabled) && s.enabled && s.token.empty()) s.token = mcp::NewToken();
+    ImGui::SetItemTooltip("Lets an AI assistant on this computer, such as Claude Code or Codex, search sounds, fill the pads, write and render "
+                          "patterns, and open and save kits. Only programs that have the token can use it.");
+    if (s.enabled)
+    {
+        ImGui::SameLine();
+        ImGui::TextUnformatted("port");
+        ImGui::SameLine();
+        if (m_mcpPortEdit == 0) m_mcpPortEdit = s.port;
+        ImGui::SetNextItemWidth(PX(60));
+        ImGui::InputInt("##mcp-port", &m_mcpPortEdit, 0, 0);
+        if (ImGui::IsItemDeactivatedAfterEdit()) s.port = m_mcpPortEdit = std::clamp(m_mcpPortEdit, 1024, 65535);
+        ImGui::SameLine();
+        const auto status = mcp::Server::Instance().GetStatus();
+        if (!status.running)
+            ImGui::TextWrapped("Not running: %s", status.error.empty() ? "starting" : status.error.c_str());
+        else if (status.calls == 0)
+            ImGui::TextDisabled("running, no calls yet");
+        else
+            ImGui::TextDisabled("running, %llu calls%s%s", static_cast<unsigned long long>(status.calls), status.lastClient.empty() ? "" : ", the last from ",
+                                status.lastClient.c_str());
+
+        const std::string url = "http://127.0.0.1:" + std::to_string(s.port) + "/mcp";
+        if (ImGui::SmallButton("Copy the Claude Code command"))
+        {
+            ImGui::SetClipboardText(("claude mcp add --transport http beats " + url + " --header \"Authorization: Bearer " + s.token + "\"").c_str());
+            SetMessage("Copied. Run it in a terminal, then start Claude Code.");
+        }
+        ImGui::SameLine();
+        // Codex has no command-line flag for a fixed header: this is the table for its config file
+        if (ImGui::SmallButton("Copy the Codex config"))
+        {
+            ImGui::SetClipboardText(("[mcp_servers.beats]\nurl = \"" + url + "\"\nhttp_headers = { \"Authorization\" = \"Bearer " + s.token + "\" }\n").c_str());
+            SetMessage("Copied. Paste it at the end of .codex/config.toml in your user folder and restart Codex.");
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Copy the token"))
+        {
+            ImGui::SetClipboardText(s.token.c_str());
+            SetMessage("Copied.");
+        }
+        ImGui::SetItemTooltip("For other MCP clients: Streamable HTTP at %s with the header Authorization: Bearer <token>.", url.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("New token")) s.token = mcp::NewToken();
+        ImGui::SetItemTooltip("Cuts off the assistants that have the old one.");
+    }
+    if (s.enabled == before.enabled && s.port == before.port && s.token == before.token) return;
+    SetMcpSettings(s);
+    McpHub::Instance().ApplySettings();
+}
+
 void EditorUi::DrawStatus(const CloudSession::View& v, float x, float y, float w)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3689,6 +3734,7 @@ void EditorUi::DrawHelp()
             if (ImGui::RadioButton(kZoomNames[i], cur == i) && cur != i) m_plugin.SetUiZoom(kZooms[i]);
         }
         DrawDragOutSettings();
+        DrawMcpSettings();
         ImGui::Spacing();
     }
     Point("Play: click a pad (higher on the pad is louder), the keys Z X C V / A S D F / Q W E R / 1 2 3 4, or MIDI notes. "

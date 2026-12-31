@@ -57,6 +57,13 @@ SyncMode SyncFrom(const std::string& s)
 double Round(double v, double step) { return std::round(v / step) * step; }
 } // namespace
 
+double StretchScale(const Pad& p, double soundBpm, double bpm)
+{
+    if ((p.sync != SyncMode::Slice && p.sync != SyncMode::Stretch) || soundBpm <= 0 || bpm <= 0) return 0;
+    const double scale = soundBpm / bpm;
+    return std::fabs(scale - 1.0) < 0.0005 ? 0 : scale;
+}
+
 const char* ModeKey(PadMode m)
 {
     switch (m)

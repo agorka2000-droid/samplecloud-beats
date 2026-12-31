@@ -1357,9 +1357,11 @@ void CloudSession::RequestExport(const ExportRequest& r)
 
 std::string CloudSession::LocalKitsFolder() { return sc::PathToUtf8(DataFolder() / "Kits"); }
 
-void CloudSession::ScanLocalKits(View& v)
+void CloudSession::ScanLocalKits(View& v) { v.localKits = LocalKits(); }
+
+std::vector<CloudSession::KitEntry> CloudSession::LocalKits()
 {
-    v.localKits.clear();
+    std::vector<KitEntry> kits;
     std::error_code ec;
     for (fs::directory_iterator it(DataFolder() / "Kits", ec), end; !ec && it != end; it.increment(ec))
     {
@@ -1377,9 +1379,10 @@ void CloudSession::ScanLocalKits(View& v)
             for (const auto& p : k.pads) pads += p.HasSound() ? 1 : 0;
         }
         e.info = "on this computer \xC2\xB7 " + std::to_string(pads) + " pads";
-        v.localKits.push_back(std::move(e));
+        kits.push_back(std::move(e));
     }
-    std::sort(v.localKits.begin(), v.localKits.end(), [](const KitEntry& a, const KitEntry& b) { return a.title < b.title; });
+    std::sort(kits.begin(), kits.end(), [](const KitEntry& a, const KitEntry& b) { return a.title < b.title; });
+    return kits;
 }
 
 void CloudSession::LoadKits()
@@ -1468,6 +1471,35 @@ void CloudSession::OpenKitFile(const std::string& path)
         r.kitFile = std::move(j);
         Post(std::move(r));
     });
+}
+
+bool CloudSession::OpenKitJson(nlohmann::json kit)
+{
+    Result r{Result::Type::Kit};
+    r.kitFile = KitFileFromJson(std::move(kit));
+    if (r.kitFile.is_null()) return false;
+    Post(std::move(r));
+    return true;
+}
+
+std::string CloudSession::Describe(const sc::Error& e) { return Friendly(e); }
+std::string CloudSession::DataFolderPath() { return sc::PathToUtf8(DataFolder()); }
+
+SoundInfo CloudSession::InfoFrom(const sc::Asset& a)
+{
+    SoundInfo s;
+    s.title = a.title;
+    s.packTitle = a.pack ? a.pack->title : std::string();
+    s.publisher = a.publisherName;
+    s.sampleType = a.sampleType;
+    s.bpm = a.bpm;
+    s.key = a.key;
+    s.durationMs = a.durationMs;
+    s.sizeBytes = a.downloadSizeBytes;
+    s.previewUrl = a.previewMp3Url;
+    s.audioUrl = a.webAudioUrl; // the full sound, also without signing in
+    s.instrumentPaths = a.instruments; // paths: drums/kick
+    return s;
 }
 
 void CloudSession::SaveKit(SaveRequest request)

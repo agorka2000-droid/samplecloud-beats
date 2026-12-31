@@ -3,12 +3,12 @@
 #include <optional>
 
 #include "editor_window.h"
+#include "mcp/mcp_hub.h"
 #include "plugin_info.h"
+#include "settings.h"
 #include "stretch.h"
 
 #include <algorithm>
-#include <fstream>
-#include <filesystem>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -22,38 +22,14 @@ using nlohmann::json;
 
 namespace
 {
-/// The interface size is the user's, for every instance and project: Beats/settings.json beside
-/// the sample.cloud library.
-std::filesystem::path SettingsFile() { return samplecloud::LocalLibrary::DefaultRoot().parent_path() / "Beats" / "settings.json"; }
-
 double g_uiZoom = 0; // read once per process
 
 double LoadUiZoom()
 {
     if (g_uiZoom > 0) return g_uiZoom;
     g_uiZoom = 1;
-    std::ifstream in(SettingsFile(), std::ios::binary);
-    if (in)
-    {
-        const json j = json::parse(in, nullptr, false);
-        if (j.is_object() && j.contains("ui_size") && j["ui_size"].is_number()) g_uiZoom = std::clamp(j["ui_size"].get<double>(), 0.75, 2.5);
-    }
+    if (const json j = ReadSetting("ui_size"); j.is_number()) g_uiZoom = std::clamp(j.get<double>(), 0.75, 2.5);
     return g_uiZoom;
-}
-
-void SaveSetting(const char* key, const json& value)
-{
-    std::error_code ec;
-    const auto file = SettingsFile();
-    std::filesystem::create_directories(file.parent_path(), ec);
-    json j = json::object();
-    if (std::ifstream in(file, std::ios::binary); in)
-    {
-        json old = json::parse(in, nullptr, false);
-        if (old.is_object()) j = old;
-    }
-    j[key] = value;
-    std::ofstream(file, std::ios::binary | std::ios::trunc) << j.dump(2);
 }
 
 void SaveUiZoom(double zoom)
@@ -68,18 +44,12 @@ DragOutSettings LoadDragOut()
 {
     if (g_dragOut) return *g_dragOut;
     DragOutSettings d;
-    std::ifstream in(SettingsFile(), std::ios::binary);
-    if (in)
+    if (const json o = ReadSetting("drag_out"); o.is_object())
     {
-        const json j = json::parse(in, nullptr, false);
-        if (j.is_object() && j.contains("drag_out") && j["drag_out"].is_object())
-        {
-            const json& o = j["drag_out"];
-            d.format.aiff = o.value("format", std::string("wav")) == "aiff";
-            const int bits = o.value("bits", 24);
-            d.format.bits = bits == 16 || (bits == 32 && !d.format.aiff) ? bits : 24;
-            d.loopsAtTempo = o.value("loops_at_tempo", true);
-        }
+        d.format.aiff = o.value("format", std::string("wav")) == "aiff";
+        const int bits = o.value("bits", 24);
+        d.format.bits = bits == 16 || (bits == 32 && !d.format.aiff) ? bits : 24;
+        d.loopsAtTempo = o.value("loops_at_tempo", true);
     }
     g_dragOut = d;
     return d;
@@ -112,14 +82,6 @@ bool SamePad(const Pad& a, const Pad& b)
            a.decay == b.decay && a.sustain == b.sustain && a.release == b.release && a.mode == b.mode && a.choke == b.choke &&
            a.velocity == b.velocity && a.start == b.start && a.end == b.end && a.sync == b.sync && a.hpHz == b.hpHz && a.hpQ == b.hpQ &&
            a.lpHz == b.lpHz && a.lpQ == b.lpQ && a.delaySend == b.delaySend && a.reverbSend == b.reverbSend;
-}
-
-/// The loop's new length over its old one at this tempo; 0 when it plays as it is.
-double StretchScale(const Pad& p, double soundBpm, double bpm)
-{
-    if ((p.sync != SyncMode::Slice && p.sync != SyncMode::Stretch) || soundBpm <= 0 || bpm <= 0) return 0;
-    const double scale = soundBpm / bpm;
-    return std::fabs(scale - 1.0) < 0.0005 ? 0 : scale;
 }
 
 std::string RenderKey(const std::string& id, SyncMode mode, double scale)
@@ -313,6 +275,7 @@ BeatsPlugin::BeatsPlugin(const clap_host* host) : m_host(host)
 
 BeatsPlugin::~BeatsPlugin()
 {
+    McpHub::Instance().Unregister(this); // its renders end, its calls get an answer
     m_editor.reset();
     m_renderJobs.Stop();
     m_cloud.reset(); // stops its threads
@@ -338,6 +301,7 @@ bool BeatsPlugin::Init()
     }
     m_uiZoom = LoadUiZoom();
     Rebuild();
+    McpHub::Instance().Register(this, [this] { m_hostRequests.RequestCallback(); });
     return true;
 }
 
@@ -528,6 +492,23 @@ void BeatsPlugin::EditPad(int pad, const std::function<void(Pad&)>& edit, bool n
     m_kit.pads[size_t(pad)] = std::move(changed);
     MarkDirty();
     Rebuild();
+}
+
+bool BeatsPlugin::ChangeKit(const std::string& key, const std::function<void(KitData&)>& edit, std::map<std::string, SoundInfo> info)
+{
+    m_kit.volume = float(ParamValue(kParamVolume));
+    KitData changed = m_kit;
+    edit(changed);
+    // the tempo and the master volume have ways of their own (SetKitBpm, SetVolumeFromUi)
+    changed.bpm = m_kit.bpm;
+    changed.volume = m_kit.volume;
+    if (KitToJson(changed, false) == KitToJson(m_kit, false)) return false;
+    for (auto& [id, s] : info) m_info[id] = std::move(s);
+    RecordUndo(key, false);
+    m_kit = std::move(changed);
+    MarkDirty();
+    Rebuild();
+    return true;
 }
 
 void BeatsPlugin::AssignSound(int pad, const std::string& assetId, const SoundInfo& info)
@@ -763,6 +744,8 @@ void BeatsPlugin::StepHistory(bool redo)
         what = "the tempo";
     else if (step.key == "volume")
         what = "the master volume";
+    else if (step.key == "pattern")
+        what = "the pattern";
     to.push_back({m_kit, step.key});
     // the master volume comes back only with its own steps: the host may automate it meanwhile
     const float volume = m_kit.volume;
@@ -1116,6 +1099,7 @@ void BeatsPlugin::OnMainThread()
                     m_meta.owner.clear();
                 }
                 if (!r.kitPath.empty()) m_kitFile = r.kitPath;
+                ++m_kitSaves;
                 m_dirty = false;
                 MarkHostDirty();
                 break;
@@ -1152,6 +1136,7 @@ void BeatsPlugin::OnMainThread()
     if (m_cloud) RequestSounds();
     m_engine.CollectGarbage();
     PurgeUnused();
+    McpHub::Instance().Pump();
 }
 
 // =====================================================================================

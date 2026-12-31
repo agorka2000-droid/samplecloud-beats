@@ -97,6 +97,9 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   (whisper, spoken, shout) and the language, up to 200 characters. Ideas: MC shout, whisper. The
   fields come from the model's parameter list on sample.cloud, so new voices and options show up
   without an update of the plugin; "Use this prompt" on a made sound brings its voice back too.
+- **AI assistants:** an MCP server, off until you switch it on, lets Claude Code, Codex and other
+  MCP clients search the catalog, build and save kits, write the kit's pattern and render it: see
+  [AI assistants (MCP)](#ai-assistants-mcp).
 - **Kit files:** drop a kit (`.json`) anywhere on the window to open it: one saved here, or a kit as the
   sample.cloud API gives it (`GET /v1/kits/{id}`).
 - **Your own files:** drop WAV, AIFF, FLAC, MP3 or Ogg files onto a pad (several fill the pads after
@@ -121,7 +124,8 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   UI in [Dear ImGui](https://github.com/ocornut/imgui); no sample is ever loaded or freed on the
   audio thread.
 
-There is no sequencer and no metronome: the DAW is the sequencer.
+There is no sequencer and no metronome: the DAW is the sequencer. (The pattern a kit has for the
+site's sequencer can be written and rendered by an AI assistant.)
 
 ## Download and install
 
@@ -165,6 +169,61 @@ Release builds on GitHub take the Orangator that sample.cloud/orangator offers a
 (`packaging/windows/get-orangator.ps1`), so rebuilding Beats picks up a new Orangator by itself. A
 local build copies whatever is in SCBEATS_ORANGATOR_RUNTIME each time it builds.
 
+## AI assistants (MCP)
+
+Beats can let an AI assistant on your computer work with the kit. It runs a
+[Model Context Protocol](https://modelcontextprotocol.io) server (Streamable HTTP, JSON responses),
+the same as [SampleCloud Chameleon](https://github.com/agorka2000-droid/samplecloud-chameleon)'s. The
+assistant cannot listen, so Beats renders the pattern for it and describes the sound in numbers and
+a spectrogram.
+
+Turn it on in the **?** window: **AI assistants (MCP server)**. The server listens on `127.0.0.1`
+only (port 8768 by default; Chameleon has 8767), every request needs the bearer token, and requests
+whose `Host` or `Origin` is not this computer are refused. **Copy the Claude Code command** puts this
+on the clipboard:
+
+```powershell
+claude mcp add --transport http beats http://127.0.0.1:8768/mcp --header "Authorization: Bearer <token>"
+```
+
+**Copy the Codex config** copies a table for `%USERPROFILE%\.codex\config.toml` (`~/.codex/config.toml`
+on a Mac):
+
+```toml
+[mcp_servers.beats]
+url = "http://127.0.0.1:8768/mcp"
+http_headers = { "Authorization" = "Bearer <token>" }
+```
+
+One server serves every Beats in the DAW; tools take an optional `instance` number (the default is
+the only one, the one whose window is open, or the newest). The server is there while a Beats is
+open. A second program with Beats in it (the standalone app beside the DAW, say) finds the port taken
+and gets the server when the first one closes.
+
+| Tool | What it does |
+| --- | --- |
+| `get_status` | instances, the kit each has open, unsaved changes, tempo, sounds still loading, the account |
+| `get_kit` | the pads with their sounds and settings, and the pattern as text; `raw` gives sample.cloud's kit JSON |
+| `list_kits`, `open_kit`, `new_kit` | your kits, public ones, kit files on this computer; open one by id, path or as JSON. An open kit with unsaved changes stays, unless `discard_changes` |
+| `edit_kit`, `save_kit`, `delete_kit` | title, tempo, volume, visibility; save on sample.cloud or as a file. A copy (`as_new`) is private unless `visibility` is given; the pads' own files are uploaded only with `upload_files` and `rights` |
+| `search_sounds` | the search of the sample.cloud API (`GET /v1/assets`): words or a description (`mode: semantic`), type, instrument, genre, mood, attribute, tag and what to leave out, tempo, key, pack, `similar_to`, `goes_with`, `no_attribution`, sort, facets, pages |
+| `list_search_terms`, `get_sound` | the terms the search takes; everything about one sound |
+| `set_pads`, `move_pad` | sounds (catalog ids or files) and any settings on up to 64 pads at once, as one undo step; waits until they are loaded |
+| `set_pattern` | the kit's step pattern, `{"A1": "x...\|x...\|x...\|x..o"}` or velocities, length and swing: the one [sample.cloud/pads](https://sample.cloud/pads) plays |
+| `render_pattern` | the pattern (or one given in the call, up to 256 steps) through the pads and effects, offline: a WAV, each pad's level, an analysis and a spectrogram. `loop` makes a seamless loop, `solo` / `mute` / `effects` / `bpm` / `repeats` do what they say |
+| `render_pad` | one hit of a pad, the same way |
+| `read_render` | a render's audio in the answer; renders are also MCP resources `beats://renders/<id>.wav` (the newest 64) |
+| `listen` | what a render sounds like to sample.cloud's sound model, and the most similar sounds (needs the sign-in) |
+| `get_effects`, `set_effects` | the bank and master effects, delay, reverb, compressor |
+| `play` | plays a render, a pad or a sound's preview to you |
+| `undo` | undo and redo, the same history as the window's |
+
+Renders are in `%LOCALAPPDATA%\sample.cloud\Beats\mcp\renders` on Windows and
+`~/Library/Application Support/sample.cloud/Beats/mcp/renders` on macOS: WAVs (32-bit float; a loop has
+its tempo in the acid chunk) to drag into the DAW. `SCBEATS_MCP_PORT` and `SCBEATS_MCP_TOKEN` (16
+characters or more) in the environment start the server without touching the settings, and
+`tools/mcp_client.py` calls the tools from a script.
+
 ## Building
 
 CMake 3.21+ with Visual Studio 2022 on Windows or Xcode's command-line tools on macOS; everything
@@ -198,6 +257,8 @@ the signed-in account (`--sign-in` signs in first): it saves a private test kit 
 test tone and a catalog sound, lists, opens and changes it, checks what a visitor sees, and
 deletes it. The uploaded 0.3 s tone stays in the account.
 
+`scbeats_mcp_test` calls the MCP server over HTTP as an assistant would, without sample.cloud.
+
 On Linux the plugin builds and plays with the host's generic parameter view: the editor
 (`src/editor_ui.cpp`) is portable, only its X11 window is still missing.
 
@@ -211,6 +272,8 @@ On Linux the plugin builds and plays with the host's generic parameter view: the
 | `src/stretch.*` | slice and WSOLA time stretching, ported from the site's `stretch.worker.ts` |
 | `src/kit.*` | the site's kit format |
 | `src/cloud_session.*` | sign-in, search, downloads, previews, kits (background threads) |
+| `src/pattern.*`, `src/offline_render.*` | the site's step pattern; rendering it with an engine of its own |
+| `src/mcp/` | the MCP server, its tools, the sound analysis |
 | `src/audio_file.*` | WAV, AIFF, FLAC, MP3 and Ogg decoding |
 | `src/editor_ui.*` | the editor (Dear ImGui, the same on every platform) |
 | `src/win32/`, `src/mac/` | its window: Win32 + Direct3D 11, NSView + Metal |

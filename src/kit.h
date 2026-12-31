@@ -105,6 +105,9 @@ nlohmann::json KitFileFromJson(nlohmann::json j);
 /// What a pad's sound is: every field but the trigger note (moving and copying between pads).
 void CopySound(const Pad& from, Pad& to);
 
+/// Slice and stretch: the loop's new length over its old one at this tempo; 0 when it plays as it is.
+double StretchScale(const Pad& p, double soundBpm, double bpm);
+
 const char* ModeKey(PadMode m);
 const char* SyncKey(SyncMode m);
 

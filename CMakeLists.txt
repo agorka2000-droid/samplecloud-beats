@@ -11,6 +11,7 @@
 #   scbeats_cloud_check     the kit code against sample.cloud with the signed-in account (by hand)
 #   scbeats_undo_test       undo and redo of the kit (ctest)
 #   scbeats_kit_file_test   opening .json files as kits (ctest)
+#   scbeats_mcp_test        the MCP server and its tools over HTTP, without sample.cloud (ctest)
 #
 # Windows and macOS have the editor; Linux builds without one. On macOS build a universal binary with
 # -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64". Packaging: packaging/windows, packaging/macos.
@@ -18,7 +19,7 @@
 cmake_minimum_required(VERSION 3.21)
 # std::filesystem needs macOS 10.15.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(SampleCloudBeats VERSION 0.3.20 LANGUAGES C CXX)
+project(SampleCloudBeats VERSION 0.3.21 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -81,11 +82,25 @@ set(SCBEATS_SOURCES
     src/fx.h
     src/kit.cpp
     src/kit.h
+    src/mcp/listen.cpp
+    src/mcp/listen.h
+    src/mcp/mcp_hub.cpp
+    src/mcp/mcp_hub.h
+    src/mcp/mcp_server.cpp
+    src/mcp/mcp_server.h
+    src/mcp/sound_analysis.cpp
+    src/mcp/sound_analysis.h
+    src/offline_render.cpp
+    src/offline_render.h
     src/params.cpp
     src/params.h
+    src/pattern.cpp
+    src/pattern.h
     src/plugin_entry.cpp
     src/plugin_entry.h
     src/plugin_info.h.in
+    src/settings.cpp
+    src/settings.h
     src/stretch.cpp
     src/stretch.h
 )
@@ -111,9 +126,9 @@ add_library(SampleCloudBeats-impl STATIC ${SCBEATS_SOURCES})
 target_include_directories(SampleCloudBeats-impl PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated ${dr_libs_SOURCE_DIR} ${stb_SOURCE_DIR})
 target_link_libraries(SampleCloudBeats-impl
     PUBLIC clap clap-wrapper-extensions
-    PRIVATE samplecloud::samplecloud)
+    PRIVATE samplecloud::samplecloud scbeats_httplib)
 if(WIN32)
-    target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui ole32 shell32 uuid)
+    target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui ole32 shell32 uuid bcrypt)
     set(SCBEATS_ORANGATOR_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../orangator3/include" CACHE PATH "Optional Orangator SDK include directory")
     set(SCBEATS_ORANGATOR_RUNTIME "" CACHE PATH "Optional directory with orangator.dll and patches to bundle on Windows")
     if(SCBEATS_ORANGATOR_SDK AND EXISTS "${SCBEATS_ORANGATOR_SDK}/orangator/editor.h")
@@ -256,6 +271,17 @@ if(SCBEATS_BUILD_TESTS)
     set_target_properties(scbeats_kit_file_test PROPERTIES FOLDER tools)
     add_test(NAME scbeats_kit_file COMMAND scbeats_kit_file_test)
     set_tests_properties(scbeats_kit_file PROPERTIES ENVIRONMENT "SAMPLECLOUD_API=http://127.0.0.1:1")
+
+    add_executable(scbeats_mcp_test tools/scbeats_mcp_test.cpp)
+    target_link_libraries(scbeats_mcp_test PRIVATE SampleCloudBeats-impl samplecloud::samplecloud scbeats_httplib)
+    target_include_directories(scbeats_mcp_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    if(WIN32)
+        target_compile_definitions(scbeats_mcp_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    set_target_properties(scbeats_mcp_test PROPERTIES FOLDER tools)
+    add_test(NAME scbeats_mcp COMMAND scbeats_mcp_test "${CMAKE_BINARY_DIR}/test_mcp")
+    set_tests_properties(scbeats_mcp PROPERTIES ENVIRONMENT
+        "SAMPLECLOUD_API=http://127.0.0.1:1;SCBEATS_MCP_PORT=48768;SCBEATS_MCP_TOKEN=scbeats-mcp-test-token")
 
     if(SCBEATS_WITH_ORANGATOR AND SCBEATS_ORANGATOR_RUNTIME)
         add_executable(scbeats_orangator_test tools/scbeats_orangator_test.cpp)

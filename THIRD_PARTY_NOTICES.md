@@ -15,7 +15,8 @@ binary releases must carry their license texts.
 | [JSON for Modern C++](https://github.com/nlohmann/json) | fetched by samplecloud-cpp | MIT |
 | [libcurl](https://curl.se/libcurl/) (macOS and Linux, system library) | linked by samplecloud-cpp | curl (MIT-style) |
 | [dr_libs](https://github.com/mackron/dr_libs) (dr_wav, dr_flac, dr_mp3) | fetched by CMake | public domain or MIT-0 |
-| [stb_vorbis](https://github.com/nothings/stb) | fetched by CMake | public domain or MIT |
+| [stb_vorbis, stb_image_write](https://github.com/nothings/stb) | fetched by CMake | public domain or MIT |
+| [cpp-httplib](https://github.com/yhirose/cpp-httplib) 0.63.0 (the HTTP server of the MCP server) | fetched by CMake | MIT |
 | Freeverb (algorithm and tuning, by Jezar at Dreampoint), written anew for the reverb | `src/fx.cpp` | public domain |
 | [IBM Plex Sans Condensed](https://github.com/IBM/plex), built into the editor | `resources/fonts` | SIL Open Font License 1.1 (`resources/fonts/OFL.txt`) |
 
