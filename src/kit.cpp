@@ -86,6 +86,63 @@ const char* SyncKey(SyncMode m)
     }
 }
 
+double LiveStepBeats(LiveStep s, double barBeats)
+{
+    switch (s)
+    {
+    case LiveStep::Eighth: return 0.5;
+    case LiveStep::Quarter: return 1;
+    case LiveStep::Half: return 2;
+    case LiveStep::Bar1: return barBeats;
+    case LiveStep::Bar2: return barBeats * 2;
+    case LiveStep::Bar4: return barBeats * 4;
+    case LiveStep::Bar8: return barBeats * 8;
+    default: return 0;
+    }
+}
+
+namespace
+{
+const char* const kLiveSteps[int(LiveStep::Count)] = {"auto", "off", "1/8", "1/4", "1/2", "1", "2", "4", "8"};
+}
+const char* LiveStepKey(LiveStep s) { return kLiveSteps[int(s)]; }
+
+LiveStep LiveStepFrom(const std::string& key, LiveStep def)
+{
+    for (int i = 0; i < int(LiveStep::Count); ++i)
+        if (key == kLiveSteps[i]) return LiveStep(i);
+    return def;
+}
+
+bool IsLoopPad(const Pad& p, const SoundInfo* info)
+{
+    if (p.mode == PadMode::Loop) return true;
+    return p.HasSound() && info && (info->sampleType == "loop" || (p.IsLocalFile() && info->bpm > 0));
+}
+
+LiveStep LiveStepOf(const KitData& kit, int pad, const SoundInfo* info)
+{
+    const Pad& p = kit.pads[size_t(pad)];
+    if (!kit.live) return LiveStep::Off;
+    if (p.liveStart != LiveStep::Auto) return p.liveStart;
+    return IsLoopPad(p, info) ? kit.liveStart : LiveStep::Off;
+}
+
+SyncMode LiveSync(const KitData& kit, int pad, const SoundInfo* info)
+{
+    const Pad& p = kit.pads[size_t(pad)];
+    if (p.sync != SyncMode::Off || LiveStepOf(kit, pad, info) == LiveStep::Off || !IsLoopPad(p, info)) return p.sync;
+    return SyncMode::Stretch;
+}
+
+double LiveLoopBeats(double seconds, double bpm)
+{
+    if (seconds <= 0 || bpm <= 0) return 0;
+    const double beats = seconds * bpm / 60, whole = std::round(beats);
+    if (whole >= 1 && std::fabs(beats - whole) <= 0.15) return whole;
+    return std::max(0.25, std::round(beats * 4) / 4);
+}
+
 Pad DefaultPad(int bank, int index)
 {
     Pad p;
@@ -109,6 +166,9 @@ json KitToJson(const KitData& kit, bool forServer)
     j["version"] = 1;
     j["volume"] = Round(std::clamp(double(kit.volume), 0.0, 1.0), 0.001);
     j["bpm"] = Round(std::clamp(kit.bpm, kMinBpm, kMaxBpm), 0.1);
+    // left out as they are by default: kits without Live stay as they were
+    if (kit.live) j["live"] = true;
+    if (kit.liveStart != LiveStep::Bar1) j["live_start"] = LiveStepKey(kit.liveStart);
     if (!j.contains("seq")) j["seq"] = {{"length", 16}, {"swing", 50}, {"steps", json::object()}};
     json banks = json::array();
     for (int b = 0; b < kBanks; ++b)
@@ -140,6 +200,7 @@ json KitToJson(const KitData& kit, bool forServer)
             o["lp_q"] = Round(std::clamp(p.lpQ, kFilterMinQ, kFilterMaxQ), 0.001);
             o["delay_send"] = Round(std::clamp(p.delaySend, 0.0f, 1.0f), 0.001);
             o["reverb_send"] = Round(std::clamp(p.reverbSend, 0.0f, 1.0f), 0.001);
+            if (p.liveStart != LiveStep::Auto) o["live_start"] = LiveStepKey(p.liveStart);
             pads.push_back(std::move(o));
         }
         banks.push_back({{"pads", std::move(pads)}});
@@ -154,10 +215,15 @@ KitData KitFromJson(const json& j)
     if (!j.is_object()) return k;
     k.extra = json::object();
     for (auto it = j.begin(); it != j.end(); ++it)
-        if (it.key() != "banks" && it.key() != "volume" && it.key() != "bpm" && it.key() != "version") k.extra[it.key()] = *it;
+        if (it.key() != "banks" && it.key() != "volume" && it.key() != "bpm" && it.key() != "version" && it.key() != "live" &&
+            it.key() != "live_start")
+            k.extra[it.key()] = *it;
     if (!k.extra.contains("seq")) k.extra["seq"] = {{"length", 16}, {"swing", 50}, {"steps", json::object()}};
     k.volume = Num(j, "volume", 0.8f, 0, 1);
     k.bpm = Num(j, "bpm", 120, float(kMinBpm), float(kMaxBpm));
+    if (const auto live = j.find("live"); live != j.end() && live->is_boolean()) k.live = live->get<bool>();
+    k.liveStart = LiveStepFrom(Str(j, "live_start"), LiveStep::Bar1);
+    if (k.liveStart == LiveStep::Auto || k.liveStart == LiveStep::Off) k.liveStart = LiveStep::Bar1;
     const auto banks = j.find("banks");
     if (banks == j.end() || !banks->is_array()) return k;
     for (int b = 0; b < kBanks && b < int(banks->size()); ++b)
@@ -193,6 +259,7 @@ KitData KitFromJson(const json& j)
             p.lpQ = Num(o, "lp_q", kFilterFlatQ, kFilterMinQ, kFilterMaxQ);
             p.delaySend = Num(o, "delay_send", 0, 0, 1);
             p.reverbSend = Num(o, "reverb_send", 0, 0, 1);
+            p.liveStart = LiveStepFrom(Str(o, "live_start"), LiveStep::Auto);
         }
     }
     return k;

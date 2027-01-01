@@ -39,6 +39,26 @@ enum class SyncMode : uint8_t
     Stretch, ///< time-stretched (WSOLA); pitch kept
 };
 
+/// Live: the grid a pad starts and stops on. A part of a bar is a note value, the rest are bars.
+enum class LiveStep : uint8_t
+{
+    Auto, ///< a pad: a loop takes the kit's step, other sounds play at once
+    Off,  ///< plays at once
+    Eighth,
+    Quarter,
+    Half,
+    Bar1,
+    Bar2,
+    Bar4,
+    Bar8,
+    Count
+};
+/// Its length in beats (quarter notes); 0 for Off and Auto.
+double LiveStepBeats(LiveStep s, double barBeats);
+const char* LiveStepKey(LiveStep s); ///< in the kit's JSON: "auto", "off", "1/8" .. "1/2", "1" .. "8"
+/// def when it is none of them.
+LiveStep LiveStepFrom(const std::string& key, LiveStep def);
+
 constexpr float kFilterMinHz = 20, kFilterMaxHz = 20000;
 constexpr float kFilterFlatQ = 0.7071f, kFilterMinQ = 0.5f, kFilterMaxQ = 10;
 
@@ -68,6 +88,7 @@ struct Pad
     /// How much of the pad goes to the delay and the reverb (sends, 0..1), on top of their MIX.
     float delaySend = 0;
     float reverbSend = 0;
+    LiveStep liveStart = LiveStep::Auto; ///< while the kit is Live
 
     bool HpOn() const { return hpHz > kFilterMinHz * 1.01f; }
     bool LpOn() const { return lpHz < kFilterMaxHz * 0.99f; }
@@ -81,6 +102,9 @@ struct KitData
 {
     float volume = 0.8f; ///< master level 0..1
     double bpm = 120;    ///< the kit's tempo
+    /// Live: loops start, repeat and stop on the song's grid, or on each other's when it is not running.
+    bool live = false;
+    LiveStep liveStart = LiveStep::Bar1; ///< never Auto or Off
     std::array<Pad, kPads> pads;
     /// Fields of the site's kit this plugin does not use (the sequencer pattern): kept as they
     /// are, so saving here keeps them.
@@ -133,6 +157,15 @@ struct SoundInfo
 };
 nlohmann::json SoundToJson(const SoundInfo& s);
 SoundInfo SoundFromJson(const nlohmann::json& j);
+
+/// Live: whether the pad repeats: its mode is Loop, or its sound is a loop (a file: one with a known tempo).
+bool IsLoopPad(const Pad& p, const SoundInfo* info);
+/// The step the pad waits for in this kit; Off: it plays at once.
+LiveStep LiveStepOf(const KitData& kit, int pad, const SoundInfo* info);
+/// How the pad's loop follows the tempo: as set, but one on the grid that is set not to is stretched.
+SyncMode LiveSync(const KitData& kit, int pad, const SoundInfo* info);
+/// A loop's length on the grid: the nearest whole beat if it is about that long, else the nearest quarter of one.
+double LiveLoopBeats(double seconds, double bpm);
 
 /// Where the kit lives on sample.cloud.
 struct KitMeta

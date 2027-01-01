@@ -214,6 +214,14 @@ int main(int argc, char** argv)
     Check(b.Kit().pads[0].HasSound() && b.Kit().pads[2].pan == 0.5f && b.Dirty() && b.CanUndo(), "the plugin has them, unsaved");
     const std::string before = KitToJson(b.Kit(), false).dump();
     t.Refused("set_pads", {{"pads", {{{"pad", "A1"}, {"tune", 3}}, {{"pad", "A9"}, {"gain_db", 40}}}}}, "A9: \"gain_db\"");
+    r = t.Call("edit_kit", {{"live", true}, {"live_start", "2"}});
+    Check(r["live"] == true && r["live_start"] == "2" && b.Kit().live && b.Kit().liveStart == LiveStep::Bar2, "edit_kit: Live and its step");
+    r = t.Call("set_pads", {{"pads", {{{"pad", "A1"}, {"live_start", "1/8"}}}}});
+    Check(r["pads"][0]["live_start"] == "1/8" && b.Kit().pads[0].liveStart == LiveStep::Eighth, "set_pads: a pad's own step");
+    t.Refused("edit_kit", {{"live_start", "3"}}, "live_start");
+    t.Refused("set_pads", {{"pads", {{{"pad", "A1"}, {"live_start", "3"}}}}}, "live_start");
+    t.Call("set_pads", {{"pads", {{{"pad", "A1"}, {"live_start", "auto"}}}}});
+    t.Call("edit_kit", {{"live", false}, {"live_start", "1"}});
     t.Refused("set_pads", {{"pads", {{{"pad", "A1"}, {"volume", 3}}}}}, "unknown setting \"volume\"");
     t.Refused("set_pads", {{"pads", {{{"pad", "A1"}, {"file", (dir / "none.wav").string()}}}}}, "there is no file");
     t.Refused("set_pads", {{"pads", {{{"pad", "A1"}, {"sound", "kick"}}}}}, "ast_");

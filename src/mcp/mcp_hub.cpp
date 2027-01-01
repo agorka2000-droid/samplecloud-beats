@@ -150,6 +150,8 @@ constexpr PadNumber kPadNumbers[] = {
 };
 const char* const kModes[] = {"oneshot", "mono", "gate", "loop"};
 const char* const kSyncs[] = {"off", "pitch", "slice", "stretch"};
+const char* const kPadSteps[] = {"auto", "off", "1/8", "1/4", "1/2", "1", "2", "4", "8"};
+const char* const kKitSteps[] = {"1/8", "1/4", "1/2", "1", "2", "4", "8"};
 
 json PadToJson(const KitData& kit, int pad)
 {
@@ -215,7 +217,7 @@ json PadSummary(BeatsPlugin& b, int pad)
     static const json defaults = PadToJson(EmptyKit(), 0);
     for (auto it = now.begin(); it != now.end(); ++it)
     {
-        if (it.key() == "asset_id" || it.key() == "note" || *it == defaults[it.key()]) continue;
+        if (it.key() == "asset_id" || it.key() == "note" || (defaults.contains(it.key()) && *it == defaults[it.key()])) continue;
         j[it.key()] = it->is_number_float() ? json(Round(it->get<double>(), 5)) : *it;
     }
     return j;
@@ -779,6 +781,8 @@ json McpHub::GetKit(Entry& e, const json& args)
             {"kit_bpm", b.KitBpm()},
             {"playing_at", Round(b.EffectiveBpm(), 2)},
             {"volume", Round(b.ParamValue(kParamVolume), 3)},
+            {"live", b.Kit().live},
+            {"live_start", LiveStepKey(b.Kit().liveStart)},
             {"pads", pads},
             {"pattern", PatternSummary(KitPattern(b.Kit()))}};
 }
@@ -871,17 +875,20 @@ json McpHub::NewKit(Entry& e, const json& args)
 
 json McpHub::EditKit(Entry& e, const json& args)
 {
-    CheckKeys(args, {"title", "visibility", "bpm", "follow_host", "volume"});
+    CheckKeys(args, {"title", "visibility", "bpm", "follow_host", "volume", "live", "live_start"});
     BeatsPlugin& b = *e.plugin;
     const std::string title = ArgString(args, "title"), visibility = ArgString(args, "visibility");
     if (title.size() > 200) Fail("\"title\" is at most 200 characters");
     if (!visibility.empty()) CheckVisibility(visibility);
     const double bpm = ArgNumber(args, "bpm", 0, kMinBpm, kMaxBpm), volume = ArgNumber(args, "volume", 0, 0, 1);
-    const bool follow = ArgFlag(args, "follow_host", false);
+    const bool follow = ArgFlag(args, "follow_host", false), live = ArgFlag(args, "live", false);
+    if (const json* step = Arg(args, "live_start")) OneOf(*step, "live_start", kKitSteps);
     if (!title.empty()) b.SetKitTitle(title);
     if (!visibility.empty()) SetVisibility(b, visibility);
     if (Arg(args, "bpm")) b.SetKitBpm(bpm);
     if (Arg(args, "follow_host")) b.SetFollowHost(follow);
+    if (Arg(args, "live")) b.SetLive(live);
+    if (const json* step = Arg(args, "live_start")) b.SetLiveStart(LiveStepFrom(step->get<std::string>(), LiveStep::Bar1));
     if (Arg(args, "volume"))
     {
         b.BeginGesture(kParamVolume);
@@ -889,7 +896,8 @@ json McpHub::EditKit(Entry& e, const json& args)
         b.EndGesture(kParamVolume);
     }
     json out = {{"title", b.Meta().title}, {"visibility", b.Meta().visibility}, {"kit_bpm", b.KitBpm()}, {"follow_host", b.FollowHost()},
-                {"playing_at", Round(b.EffectiveBpm(), 2)}, {"volume", Round(b.ParamValue(kParamVolume), 3)}, {"unsaved_changes", b.Dirty()}};
+                {"playing_at", Round(b.EffectiveBpm(), 2)}, {"volume", Round(b.ParamValue(kParamVolume), 3)}, {"live", b.Kit().live},
+                {"live_start", LiveStepKey(b.Kit().liveStart)}, {"unsaved_changes", b.Dirty()}};
     if (Arg(args, "bpm") && std::fabs(b.EffectiveBpm() - b.KitBpm()) > 0.05) out["note"] = "loops follow the host's tempo now: follow_host: false makes them follow the kit's";
     return out;
 }
@@ -1140,6 +1148,7 @@ void McpHub::SetPads(Entry& e, const json& args, Reply reply)
                 }
                 if (key == "mode") OneOf(*it, "mode", kModes);
                 else if (key == "sync") OneOf(*it, "sync", kSyncs);
+                else if (key == "live_start") OneOf(*it, "live_start", kPadSteps);
                 else
                 {
                     const auto n = std::find_if(std::begin(kPadNumbers), std::end(kPadNumbers), [&](const PadNumber& k) { return key == k.key; });
@@ -1750,7 +1759,9 @@ json McpHub::Tools()
                          R"J({"title": {"type": "string"}, "visibility": {"type": "string", "enum": ["private", "unlisted", "public"]},
                               "bpm": {"type": "number", "minimum": 20, "maximum": 300},
                               "follow_host": {"type": "boolean", "description": "loops follow the DAW's tempo instead of the kit's"},
-                              "volume": {"type": "number", "minimum": 0, "maximum": 1}})J",
+                              "volume": {"type": "number", "minimum": 0, "maximum": 1},
+                              "live": {"type": "boolean", "description": "the user plays loops as clips: a press starts one on the grid, it repeats until pressed again. Renders are not affected"},
+                              "live_start": {"type": "string", "enum": ["1/8", "1/4", "1/2", "1", "2", "4", "8"], "description": "live: loops start and stop on every 1/8, 1/4, 1/2 note, or 1, 2, 4, 8 bars"}})J",
                          none, false));
     tools.push_back(tool("save_kit", "Save the kit",
                          "Saves on sample.cloud: over the user's own kit when it is one (it keeps its visibility: a public one changes for everyone), else, or "
@@ -1824,6 +1835,7 @@ json McpHub::Tools()
                               "start": {"type": "number", "minimum": 0, "maximum": 1, "description": "the part played, as fractions of the sound"},
                               "end": {"type": "number", "minimum": 0, "maximum": 1},
                               "sync": {"type": "string", "enum": ["off", "pitch", "slice", "stretch"], "description": "how a loop with a known bpm follows the tempo"},
+                              "live_start": {"type": "string", "enum": ["auto", "off", "1/8", "1/4", "1/2", "1", "2", "4", "8"], "description": "in a live kit: the pad's own step; auto: a loop takes the kit's, other sounds play at once; off: at once. Loops of one choke group take over from each other"},
                               "hp_hz": {"type": "number", "minimum": 20, "maximum": 20000, "description": "low cut; 20 is off"},
                               "hp_q": {"type": "number", "minimum": 0.5, "maximum": 10, "description": "its resonance; 0.707 is flat"},
                               "lp_hz": {"type": "number", "minimum": 20, "maximum": 20000, "description": "high cut; 20000 is off"},

@@ -11,6 +11,8 @@
 //   dropping its reference never frees memory on the audio thread.
 // - The editor's pad hits reach the audio thread through a lock-free command queue.
 //
+// - Live (engine_live.cpp): pads that start, repeat and stop on the song's grid, or on their own.
+//
 // Voices follow the site's Web Audio voice: buffer -> envelope x level x velocity -> pan -> bus.
 
 #include "audio_file.h"
@@ -39,6 +41,12 @@ struct Program
     std::array<double, kPads> soundBpm{};
     /// The tempo `play` was rendered for, 0 when it is the sound itself.
     std::array<double, kPads> renderedBpm{};
+    /// Live: the step each pad waits for (Off: none), whether it repeats, and the length of a repeat
+    /// in beats (0: not known, it goes round by itself).
+    bool live = false;
+    std::array<LiveStep, kPads> liveStep{};
+    std::array<bool, kPads> liveLoop{};
+    std::array<double, kPads> liveBeats{};
     /// A sound being listened to in the browser.
     AudioPtr audition;
     uint32_t auditionSerial = 0;
@@ -73,6 +81,24 @@ struct FxSettings
     float compThreshold = 1, compRatio = 0.35f, compRelease = 0.45f, compMakeup = 0;
 };
 
+/// Where the song is at the start of a block, in beats (quarter notes), while it runs.
+struct SongGrid
+{
+    bool running = false;
+    double beat = 0;
+    double barBeats = 4;
+    double origin = 0; ///< a bar line from which steps of several bars count
+};
+
+/// A pad in Live, for the editor.
+enum class LiveState : uint8_t
+{
+    None,
+    Waiting, ///< starts at its next grid line
+    Playing,
+    Stopping ///< plays until its next grid line
+};
+
 class Engine
 {
 public:
@@ -105,7 +131,7 @@ public:
 
     // ---- audio thread ----
     /// Starts a block: takes a newer program and the editor's commands, clears the buses.
-    void BeginBlock(uint32_t frames, double bpm);
+    void BeginBlock(uint32_t frames, double bpm, const SongGrid& song = {});
     /// Renders the voices for frames [from, to) of the block into the buses.
     void RenderVoices(uint32_t from, uint32_t to);
     /// A note from the host: every pad set to it, in any bank. velocity 0..127; 0 = note off.
@@ -126,6 +152,11 @@ public:
     /// The serial of the last audition that started, and whether an audition sounds now.
     uint32_t AuditionStarted() const { return m_auditionStarted.load(std::memory_order_acquire); }
     bool AuditionSounding() const { return m_auditionSounding.load(std::memory_order_relaxed); }
+    /// Live: what a pad does, and the beats left until it starts or stops.
+    LiveState Live(int pad) const { return m_liveState[size_t(pad)].load(std::memory_order_relaxed); }
+    float LiveLeft(int pad) const { return m_liveLeft[size_t(pad)].load(std::memory_order_relaxed); }
+    /// Live: beats since the last bar line, -1 while nothing runs.
+    float LiveInBar() const { return m_liveInBar.load(std::memory_order_relaxed); }
     float PeakL() { return m_peak[0].exchange(0, std::memory_order_relaxed); }
     float PeakR() { return m_peak[1].exchange(0, std::memory_order_relaxed); }
     FxSlot& Slot(int s) { return m_slots[size_t(s)]; }
@@ -145,6 +176,10 @@ private:
         float env = 0, level = 0, attackStep = 0, decayCoef = 0, sustain = 1, releaseStep = 0;
         uint64_t serial = 0;
         uint32_t hit = 0; ///< PadDown's number
+        bool live = false;     ///< started by the grid
+        double anchor = 0;     ///< live: the beat this time round began
+        double lenBeats = 0;   ///< live: a loop that repeats on the grid, after so many beats
+        float fade = 1, fadeStep = 0; ///< live: taking over from another voice
         Biquad hp, lp;
         bool hpOn = false, lpOn = false;
         float hpHz = 0, hpQ = 0, lpHz = 0, lpQ = 0; ///< what the coefficients were made for
@@ -159,7 +194,10 @@ private:
         uint32_t hit = 0;
     };
 
+    /// A hit: played now, or left to the grid.
     void Trigger(int pad, int velocity, uint32_t hit = 0);
+    /// The new voice, or nullptr when the pad has nothing to play.
+    Voice* Start(int pad, int velocity, uint32_t hit);
     void Untrigger(int pad, uint32_t hit = 0);
     void Release(Voice& v, float seconds);
     /// The voice's filters follow its pad (also while it plays); reset clears their memory.
@@ -167,6 +205,34 @@ private:
     Voice* FreeVoice();
     double RateOf(const Voice& v) const;
     bool PushCommand(const Command& c);
+    void RenderSpan(uint32_t from, uint32_t to);
+
+    // Live (engine_live.cpp)
+    struct LiveWait
+    {
+        enum class What : uint8_t { None, Start, Stop } what = What::None;
+        double at = 0;   ///< the beat
+        double step = 4; ///< beats
+        int velocity = 0;
+        uint32_t hit = 0;
+    };
+    void LiveBegin(uint32_t frames, double bpm, const SongGrid& song);
+    void LiveJump(double delta, double originBefore);
+    bool LiveHit(int pad, int velocity, uint32_t hit);
+    bool LiveLetGo(int pad);
+    void LiveStop(int pad, double step);
+    void LiveStart(int pad, int velocity, uint32_t hit, double line, double late);
+    void LiveRepeat(Voice& v);
+    void LiveSeam(Voice& v) const;
+    void LiveStopAll();
+    uint32_t LiveRun(uint32_t from, uint32_t to);
+    void LiveShow();
+    bool LiveSounds(int pad) const;
+    bool LiveIdle() const;
+    long long LiveFrame(double beat) const;
+    double LiveNow() const;
+    double LiveLine(double beat, double step) const;
+    Voice* CrossFade(Voice& v);
 
     double m_sr = 48000;
     uint32_t m_maxFrames = 0;
@@ -187,6 +253,14 @@ private:
     std::array<Voice, kVoices> m_voices;
     uint64_t m_serial = 0;
 
+    std::array<LiveWait, kPads> m_waits{};
+    bool m_liveOn = false;
+    bool m_liveSong = false;     ///< the grid is the song's
+    double m_liveBeat = 0;       ///< at the block's first frame
+    double m_liveNext = 0;       ///< where the next block should begin
+    double m_livePerFrame = 1e-5, m_liveBar = 4, m_liveOrigin = 0;
+    uint32_t m_frame = 0, m_blockFrames = 0; ///< rendered up to here, of the block's
+
     /// banks A-D, the master input (audition), then the pads' sends to the delay and the reverb
     static constexpr int kMasterBus = kBanks, kDelayBus = kBanks + 1, kReverbBus = kBanks + 2;
     std::vector<float> m_bus[kBanks + 3][2];
@@ -203,6 +277,9 @@ private:
 
     std::array<std::atomic<uint32_t>, kPads> m_hits{};
     std::array<std::atomic<float>, kPads> m_playhead{};
+    std::array<std::atomic<LiveState>, kPads> m_liveState{};
+    std::array<std::atomic<float>, kPads> m_liveLeft{};
+    std::atomic<float> m_liveInBar{-1};
     std::atomic<uint32_t> m_lastNote{0};
     std::atomic<uint32_t> m_auditionStarted{0};
     std::atomic<bool> m_auditionSounding{false};

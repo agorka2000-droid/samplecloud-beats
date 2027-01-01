@@ -70,7 +70,13 @@ private:
     void DrawKitsMenu(const CloudSession::View& v);
     void DrawDeck(float x, float y, float w, float h);
     void DrawPads(float x, float y, float w, float h);
-    void DrawPad(int index, float x, float y, float size);
+    void DrawPad(int pad, float x, float y, float size);
+    /// Live, its step, and one bank or all four.
+    void DrawLiveRow(float x, float y, float w);
+    /// What a pad in Live does: over its body, and the beats left.
+    void DrawPadLive(int pad, float x, float y, float size, uint32_t color);
+    /// A button with a menu of the steps; the one picked, or Count.
+    LiveStep LiveStepButton(const char* id, LiveStep current, bool forPad, float x, float y, float w, float h);
     void DrawPanel(float x, float y, float w, float h);
     void DrawLcd(float x, float y, float w, float h);
     void DrawWaveform(float x, float y, float w, float h);
@@ -128,6 +134,8 @@ private:
     std::string PadName(int pad) const;
     std::string SoundTitle(const Pad& p) const;
     int PadAt(float x, float y) const;
+    /// Selects a pad, in its bank.
+    void SelectPad(int pad);
     void AssignAsset(int pad, const samplecloud::Asset& a);
     void Tap();
     /// Save / Save as new: asks first whether to upload the pads' own files.
@@ -165,11 +173,12 @@ private:
     // pads
     std::array<uint32_t, kPads> m_seenHits{};
     std::array<double, kPads> m_flash{}; ///< time of the last hit seen
-    std::array<float, 4 * kPadsPerBank> m_padRects{}; ///< this bank's pads: x, y, size per pad (last frame)
+    std::array<float, 3 * kPads> m_padRects{}; ///< x, y, size of each pad on screen (last frame); size 0: in another bank
     float m_padRectsValid = false;
     int m_mouseHeldPad = -1;
     int m_padDragFrom = -1; ///< pressed with Alt or Ctrl: a drag to move or copy its sound
-    std::array<bool, kPadsPerBank> m_keyDown{};
+    bool m_allBanks = false; ///< 8x8: the four banks at once (the user's setting)
+    std::array<int, kPadsPerBank> m_keyPad{}; ///< the pad each held key plays, plus 1
     bool m_learn = false;
     uint32_t m_learnSeen = 0;
 

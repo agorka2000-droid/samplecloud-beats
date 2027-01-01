@@ -81,7 +81,8 @@ bool SamePad(const Pad& a, const Pad& b)
     return a.assetId == b.assetId && a.note == b.note && a.gainDb == b.gainDb && a.pan == b.pan && a.tune == b.tune && a.attack == b.attack &&
            a.decay == b.decay && a.sustain == b.sustain && a.release == b.release && a.mode == b.mode && a.choke == b.choke &&
            a.velocity == b.velocity && a.start == b.start && a.end == b.end && a.sync == b.sync && a.hpHz == b.hpHz && a.hpQ == b.hpQ &&
-           a.lpHz == b.lpHz && a.lpQ == b.lpQ && a.delaySend == b.delaySend && a.reverbSend == b.reverbSend;
+           a.lpHz == b.lpHz && a.lpQ == b.lpQ && a.delaySend == b.delaySend && a.reverbSend == b.reverbSend &&
+           a.liveStart == b.liveStart;
 }
 
 std::string RenderKey(const std::string& id, SyncMode mode, double scale)
@@ -427,7 +428,22 @@ clap_process_status BeatsPlugin::Process(const clap_process* pr)
     }
     const double bpm = EffectiveBpm();
 
-    m_engine.BeginBlock(frames, bpm);
+    // Live: the song's bars, while it runs and the loops follow its tempo
+    SongGrid song;
+    constexpr uint32_t kRuns = CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE;
+    if (pr->transport && (pr->transport->flags & kRuns) == kRuns && m_followHost.load(std::memory_order_relaxed))
+    {
+        const auto& t = *pr->transport;
+        song.running = true;
+        song.beat = double(t.song_pos_beats) / double(CLAP_BEATTIME_FACTOR);
+        if ((t.flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) && t.tsig_num > 0 && t.tsig_denom > 0) song.barBeats = 4.0 * t.tsig_num / t.tsig_denom;
+        const double bar = double(t.bar_start) / double(CLAP_BEATTIME_FACTOR);
+        // clap-wrapper gives no bar number with VST3 (always 0): counted from the song's start then
+        const double number = t.bar_number ? double(t.bar_number) : std::round(bar / song.barBeats);
+        song.origin = bar - number * song.barBeats;
+    }
+
+    m_engine.BeginBlock(frames, bpm, song);
     const uint32_t n = pr->in_events ? pr->in_events->size(pr->in_events) : 0;
     uint32_t pos = 0;
     for (uint32_t i = 0; i < n; ++i)
@@ -635,8 +651,30 @@ void BeatsPlugin::SetFollowHost(bool on)
     Rebuild();
 }
 
+void BeatsPlugin::SetLive(bool on)
+{
+    if (on == m_kit.live) return;
+    RecordUndo("live", false);
+    m_kit.live = on;
+    MarkDirty();
+    Rebuild();
+}
+
+void BeatsPlugin::SetLiveStart(LiveStep step)
+{
+    if (step == m_kit.liveStart || step == LiveStep::Auto || step == LiveStep::Off) return;
+    RecordUndo("live_start", true);
+    m_kit.liveStart = step;
+    MarkDirty();
+    Rebuild();
+}
+
+LiveStep BeatsPlugin::LiveStepOfPad(int pad) const { return LiveStepOf(m_kit, pad, Info(m_kit.pads[size_t(pad)].assetId)); }
+
 void BeatsPlugin::PreviewPad(int pad)
 {
+    // in Live a hit would switch the pad on or off; one that plays takes the change as it repeats
+    if (LiveStepOfPad(pad) != LiveStep::Off) return;
     m_engine.Hush(pad);
     m_engine.PadDown(pad, 110);
 }
@@ -746,6 +784,10 @@ void BeatsPlugin::StepHistory(bool redo)
         what = "the master volume";
     else if (step.key == "pattern")
         what = "the pattern";
+    else if (step.key == "live")
+        what = "Live";
+    else if (step.key == "live_start")
+        what = "the step of Live";
     to.push_back({m_kit, step.key});
     // the master volume comes back only with its own steps: the host may automate it meanwhile
     const float volume = m_kit.volume;
@@ -859,6 +901,7 @@ void BeatsPlugin::Rebuild()
     const double bpm = EffectiveBpm();
     m_renderedForBpm = bpm;
     auto prog = std::make_unique<Program>();
+    prog->live = m_kit.live;
     struct Job
     {
         std::string key, id;
@@ -869,14 +912,21 @@ void BeatsPlugin::Rebuild()
     std::vector<Job> jobs;
     for (int i = 0; i < kPads; ++i)
     {
-        const Pad& p = m_kit.pads[size_t(i)];
+        Pad p = m_kit.pads[size_t(i)];
+        const SoundInfo* info = Info(p.assetId);
+        const double soundBpm = info ? info->bpm : 0;
+        const LiveStep step = LiveStepOf(m_kit, i, info);
+        const bool loop = step != LiveStep::Off && IsLoopPad(p, info);
+        p.sync = LiveSync(m_kit, i, info);
         prog->pads[size_t(i)] = p;
+        prog->liveStep[size_t(i)] = step;
+        prog->liveLoop[size_t(i)] = loop;
         if (!p.HasSound()) continue;
         AudioPtr base = Sound(p.assetId);
         prog->base[size_t(i)] = base;
         prog->play[size_t(i)] = base;
-        const SoundInfo* info = Info(p.assetId);
-        const double soundBpm = info ? info->bpm : 0;
+        // as long on the grid at every tempo: from the sound itself
+        if (loop && base) prog->liveBeats[size_t(i)] = LiveLoopBeats(std::fabs(p.end - p.start) * double(base->Frames()) / base->sampleRate, soundBpm);
         prog->soundBpm[size_t(i)] = soundBpm;
         const double scale = StretchScale(p, soundBpm, bpm);
         if (!base || scale <= 0) continue;

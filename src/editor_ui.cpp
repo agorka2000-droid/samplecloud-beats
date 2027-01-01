@@ -240,6 +240,10 @@ EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), 
         m_showFilter = true;
         if (view[6] == ':') m_plugin.Select(std::atoi(view + 7));
     }
+    if (const nlohmann::json all = ReadSetting("pads_8x8"); all.is_boolean()) m_allBanks = all.get<bool>();
+    // for screenshots, nothing saved: 8x8, 4x4
+    if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && (std::strcmp(view, "8x8") == 0 || std::strcmp(view, "4x4") == 0))
+        m_allBanks = view[0] == '8';
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "generate", 8) == 0)
     {
         m_genTab = true;
@@ -591,12 +595,18 @@ const std::vector<float>& EditorUi::Peaks(const std::string& assetId)
 int EditorUi::PadAt(float x, float y) const
 {
     if (!m_padRectsValid || m_view != View::Pads) return -1;
-    for (int i = 0; i < kPadsPerBank; ++i)
+    for (int i = 0; i < kPads; ++i)
     {
-        const float px = m_padRects[size_t(i) * 4], py = m_padRects[size_t(i) * 4 + 1], s = m_padRects[size_t(i) * 4 + 2];
-        if (x >= px && x < px + s && y >= py && y < py + s) return m_plugin.Bank() * kPadsPerBank + i;
+        const float px = m_padRects[size_t(i) * 3], py = m_padRects[size_t(i) * 3 + 1], s = m_padRects[size_t(i) * 3 + 2];
+        if (x >= px && x < px + s && y >= py && y < py + s) return i;
     }
     return -1;
+}
+
+void EditorUi::SelectPad(int pad)
+{
+    m_plugin.SetBank(pad / kPadsPerBank);
+    m_plugin.Select(pad % kPadsPerBank);
 }
 
 void EditorUi::AssignAsset(int pad, const samplecloud::Asset& a)
@@ -763,8 +773,7 @@ void EditorUi::OnFilesDropped(const std::vector<std::string>& paths, float x, fl
     int pad = PadAt(x, y);
     if (pad < 0) pad = m_plugin.SelectedPad();
     const int placed = m_plugin.AssignFiles(pad, paths);
-    if (placed > 0)
-        m_plugin.Select(pad % kPadsPerBank);
+    if (placed > 0) SelectPad(pad);
     m_message = placed ? std::to_string(placed) + (placed == 1 ? " sound placed on " : " sounds placed from ") + PadName(pad)
                        : std::string("Nothing to place: drop WAV, AIFF, FLAC, MP3 or Ogg files, or a kit (.json).");
     m_messageTime = ImGui::GetTime();
@@ -986,15 +995,16 @@ void EditorUi::HandleKeys()
     for (int i = 0; i < kPadsPerBank; ++i)
     {
         const int pad = bank * kPadsPerBank + i;
-        if (ImGui::IsKeyPressed(kPadKeys[i], false) && !m_keyDown[size_t(i)])
+        int& held = m_keyPad[size_t(i)];
+        if (ImGui::IsKeyPressed(kPadKeys[i], false) && !held)
         {
-            m_keyDown[size_t(i)] = true;
+            held = pad + 1;
             m_plugin.PadDown(pad, 110);
         }
-        else if (m_keyDown[size_t(i)] && !ImGui::IsKeyDown(kPadKeys[i]))
+        else if (held && !ImGui::IsKeyDown(kPadKeys[i]))
         {
-            m_keyDown[size_t(i)] = false;
-            m_plugin.PadUp(pad);
+            m_plugin.PadUp(held - 1); // the pad it played, whatever bank is open now
+            held = 0;
         }
     }
 }
@@ -1455,7 +1465,9 @@ void EditorUi::DrawDeck(float x, float y, float w, float h)
     {
         // the pads, and under them what their DELAY and REVERB sends go to
         const float stripH = m_fontLabel->FontSize + PX(6) + KnobCellHeight(PX(28));
-        DrawPads(x + pad, y + headH, w - pad * 2, h - headH - pad - stripH - PX(10));
+        const float liveH = m_fontLabel->FontSize + PX(3) + PX(28) + PX(12);
+        DrawLiveRow(x + pad, y + headH, w - pad * 2);
+        DrawPads(x + pad, y + headH + liveH, w - pad * 2, h - headH - liveH - pad - stripH - PX(10));
         DrawSendStrip(x + pad, y + h - pad - stripH, w - pad * 2, stripH);
     }
 }
@@ -1463,27 +1475,139 @@ void EditorUi::DrawDeck(float x, float y, float w, float h)
 void EditorUi::DrawPads(float x, float y, float w, float h)
 {
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_padDragFrom = -1;
-    const float gap = PX(10);
-    const float size = std::floor(std::min((w - gap * 3) / 4, (h - gap * 3) / 4));
-    const float gx = x + std::floor((w - (size * 4 + gap * 3)) * 0.5f);
-    const float gy = y + std::floor((h - (size * 4 + gap * 3)) * 0.5f);
-    for (int i = 0; i < kPadsPerBank; ++i)
+    m_padRects.fill(0);
+    auto draw = [&](int bank, float gx, float gy, float size, float gap) {
+        for (int i = 0; i < kPadsPerBank; ++i)
+        {
+            const int col = i % 4, row = 3 - i / 4; // pad 1 bottom left
+            const int pad = bank * kPadsPerBank + i;
+            const float px = gx + float(col) * (size + gap), py = gy + float(row) * (size + gap);
+            m_padRects[size_t(pad) * 3] = px;
+            m_padRects[size_t(pad) * 3 + 1] = py;
+            m_padRects[size_t(pad) * 3 + 2] = size;
+            DrawPad(pad, px, py, size);
+        }
+    };
+    if (!m_allBanks)
     {
-        const int col = i % 4, row = 3 - i / 4; // pad 1 bottom left
-        const float px = gx + float(col) * (size + gap), py = gy + float(row) * (size + gap);
-        m_padRects[size_t(i) * 4] = px;
-        m_padRects[size_t(i) * 4 + 1] = py;
-        m_padRects[size_t(i) * 4 + 2] = size;
-        DrawPad(i, px, py, size);
+        const float gap = PX(10);
+        const float size = std::floor(std::min((w - gap * 3) / 4, (h - gap * 3) / 4));
+        draw(m_plugin.Bank(), x + std::floor((w - (size * 4 + gap * 3)) * 0.5f), y + std::floor((h - (size * 4 + gap * 3)) * 0.5f), size, gap);
+    }
+    else
+    {
+        // the banks as on a Launchpad in drum mode, in the order of their notes: A bottom left, B
+        // above it, C and D to the right
+        const float gap = PX(4), between = PX(12);
+        const float size = std::floor((std::min(w, h) - gap * 6 - between) / 8);
+        const float quad = size * 4 + gap * 3, all = quad * 2 + between;
+        const float gx = x + std::floor((w - all) * 0.5f), gy = y + std::floor((h - all) * 0.5f);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const int open = m_plugin.Bank(); // the one the computer's keys play
+        for (int b = 0; b < kBanks; ++b)
+        {
+            const float qx = gx + float(b / 2) * (quad + between), qy = gy + float(1 - b % 2) * (quad + between);
+            if (b == open)
+                dl->AddRect(ImVec2(qx - PX(4), qy - PX(4)), ImVec2(qx + quad + PX(4), qy + quad + PX(4)), Col(kAccent, 0.45f), PX(8), 0, PX(1.5f));
+            draw(b, qx, qy, size, gap);
+        }
     }
     m_padRectsValid = true;
 }
 
-void EditorUi::DrawPad(int index, float x, float y, float size)
+namespace
+{
+const char* LiveStepName(LiveStep s)
+{
+    static const char* const names[int(LiveStep::Count)] = {"Auto", "At once", "1/8 note", "1/4 note", "1/2 note", "1 bar", "2 bars", "4 bars", "8 bars"};
+    return names[int(s)];
+}
+} // namespace
+
+LiveStep EditorUi::LiveStepButton(const char* id, LiveStep current, bool forPad, float x, float y, float w, float h)
+{
+    LiveStep picked = LiveStep::Count;
+    std::string label = LiveStepName(current);
+    if (current == LiveStep::Auto)
+    {
+        const LiveStep now = m_plugin.LiveStepOfPad(m_plugin.SelectedPad());
+        label += now == LiveStep::Off ? ": at once" : std::string(": ") + LiveStepName(now);
+    }
+    if (Button(id, label.c_str(), x, y, w, h, current != LiveStep::Auto)) ImGui::OpenPopup(id);
+    ImGui::SetNextWindowPos(ImVec2(x, y + h + PX(4)));
+    if (ImGui::BeginPopup(id))
+    {
+        for (int s = forPad ? 0 : int(LiveStep::Eighth); s < int(LiveStep::Count); ++s)
+            if (ImGui::Selectable(s == 0 ? "Auto: loops as the kit, other sounds at once" : LiveStepName(LiveStep(s)), int(current) == s)) picked = LiveStep(s);
+        ImGui::EndPopup();
+    }
+    return picked;
+}
+
+void EditorUi::DrawLiveRow(float x, float y, float w)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float h = PX(28), by = y + m_fontLabel->FontSize + PX(3);
+    const bool live = m_plugin.Kit().live;
+
+    Engrave(x, y, "LOOP SYNC");
+    if (Button("live", "     Live", x, by, PX(74), h, live)) m_plugin.SetLive(!live);
+    ImGui::SetItemTooltip("Live: press a loop and it starts on the next bar of the song, and repeats until you press it again.\n"
+                          "When the song is not running, the first loop starts at once and the others follow its bars.");
+    // its light goes with the beat, brighter on the bar
+    const float inBar = live ? m_plugin.GetEngine().LiveInBar() : -1;
+    const ImVec2 led(x + PX(16), by + h * 0.5f);
+    const float beat = inBar < 0 ? 0 : std::max(0.0f, 1 - (inBar - std::floor(inBar)) * 2) * (inBar < 1 ? 1.0f : 0.55f);
+    if (beat > 0) dl->AddCircleFilled(led, PX(7), Col(kAccent, 0.3f * beat));
+    dl->AddCircleFilled(led, PX(4), live ? Col(Mix(0x35566e, 0xd6edff, beat)) : Col(0x1b1d20));
+
+    if (live)
+    {
+        Engrave(x + PX(80), y, "START EVERY");
+        const LiveStep s = LiveStepButton("livestep", m_plugin.Kit().liveStart, false, x + PX(80), by, PX(84), h);
+        if (s != LiveStep::Count) m_plugin.SetLiveStart(s);
+        ImGui::SetItemTooltip("Loops start and stop on every: the kit's step. A pad can have its own (on the right).");
+    }
+
+    const char* views[] = {"4 x 4", "8 x 8"};
+    const float vw = PX(112);
+    Engrave(x + w - vw, y, "PADS");
+    const int v = Segmented("grid", views, 2, m_allBanks ? 1 : 0, x + w - vw, by, vw, h);
+    if (v >= 0 && m_allBanks != (v == 1))
+    {
+        m_allBanks = v == 1;
+        SaveSetting("pads_8x8", m_allBanks);
+    }
+}
+
+void EditorUi::DrawPadLive(int pad, float x, float y, float size, uint32_t color)
+{
+    const Engine& engine = m_plugin.GetEngine();
+    const LiveState s = engine.Live(pad);
+    if (s == LiveState::None) return;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 a(x, y), b(x + size, y + size);
+    const float r = PX(size < PX(72) ? 5.0f : 8.0f);
+    // waiting pads blink twice a beat, together
+    const float inBar = engine.LiveInBar();
+    const bool lit = s == LiveState::Playing || inBar < 0 || std::fmod(inBar * 2, 1.0f) < 0.5f;
+    dl->AddRectFilled(a, b, Col(color, s == LiveState::Waiting ? (lit ? 0.22f : 0.0f) : lit ? 0.34f : 0.12f), r);
+    if (lit) dl->AddRect(a + ImVec2(PX(2), PX(2)), b - ImVec2(PX(2), PX(2)), Col(Mix(color, 0xffffff, 0.3f), 0.9f), r, 0, PX(2));
+    if (s == LiveState::Playing) return;
+    // the beats left
+    const std::string left = std::to_string(std::max(1, int(std::ceil(engine.LiveLeft(pad) - 0.01f))));
+    const float tw = TextWidth(m_fontRegular, left.c_str());
+    const ImVec2 at(b.x - tw - PX(7), y + PX(5));
+    dl->AddRectFilled(at - ImVec2(PX(4), PX(1)), at + ImVec2(tw + PX(4), m_fontRegular->FontSize + PX(1)), Col(0x101214, 0.85f), PX(4));
+    dl->AddText(m_fontRegular, m_fontRegular->FontSize, at, Col(0xffffff), left.c_str());
+}
+
+void EditorUi::DrawPad(int pad, float x, float y, float size)
+{
+    const int index = pad % kPadsPerBank;
+    const bool small = size < PX(72); // 8x8: only the number and the name
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     Engine& engine = m_plugin.GetEngine();
-    const int pad = m_plugin.Bank() * kPadsPerBank + index;
     const Pad& p = m_plugin.Kit().pads[size_t(pad)];
     const double now = ImGui::GetTime();
     const uint32_t hits = engine.Hits(pad);
@@ -1494,7 +1618,7 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
     }
     const float flash = std::clamp(1.0f - float(now - m_flash[size_t(pad)]) / 0.3f, 0.0f, 1.0f);
     const float playhead = engine.Playhead(pad);
-    const bool selected = index == m_plugin.SelectedIndex();
+    const bool selected = pad == m_plugin.SelectedPad();
     const bool local = p.IsLocalFile();
     // the colour of what it plays (kick red, hats blue, ...), as on the site; 0: none known
     uint32_t typeColor = 0;
@@ -1513,7 +1637,7 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
     const ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsItemActivated())
     {
-        m_plugin.Select(index);
+        SelectPad(pad);
         if (io.KeyAlt || io.KeyCtrl || io.KeySuper)
         {
             // as on the site: Alt moves the sound to another pad, Ctrl (Cmd) copies it; it does not play
@@ -1550,12 +1674,12 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
         if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SCB_PAD"))
         {
             m_plugin.MovePad(*static_cast<const int*>(pl->Data), pad, io.KeyCtrl || io.KeySuper);
-            m_plugin.Select(index);
+            SelectPad(pad);
         }
         if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SCB_GEN"))
         {
             m_plugin.Cloud().UseGeneration(std::string(static_cast<const char*>(pl->Data), size_t(pl->DataSize)), pad);
-            m_plugin.Select(index);
+            SelectPad(pad);
         }
         if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("SCB_ASSET"))
         {
@@ -1565,7 +1689,7 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
                     if (a.id == id)
                     {
                         AssignAsset(pad, a);
-                        m_plugin.Select(index);
+                        SelectPad(pad);
                         break;
                     }
         }
@@ -1591,7 +1715,7 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
     ImGui::PopID();
 
     const ImVec2 a(x, y), b(x + size, y + size);
-    const float r = PX(8);
+    const float r = PX(small ? 5.0f : 8.0f);
     // shadow, body, highlight
     dl->AddRectFilled(a + ImVec2(0, PX(2)), b + ImVec2(0, PX(3)), Col(0x000000, 0.45f), r);
     if (p.HasSound() && typeColor)
@@ -1609,14 +1733,48 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
         const uint32_t glow = typeColor ? Mix(typeColor, 0xffffff, 0.25f) : 0xbfe3ff;
         for (int k = 4; k >= 1; --k) dl->AddCircleFilled(c, size * 0.14f * float(k), Col(glow, 0.09f * flash), 32);
     }
+    DrawPadLive(pad, x, y, size, typeColor ? typeColor : local ? kLocalColor : kAccent);
     dl->AddRect(a, b, selected ? Col(kAccent, 0.95f) : Col(0x000000, 0.75f), r, 0, selected ? PX(2) : 1.0f);
     dl->AddLine(ImVec2(x + r, y + 1.5f), ImVec2(x + size - r, y + 1.5f), Col(0xffffff, 0.08f));
 
     // LED, number, key
     const bool playing = playhead >= 0;
-    const ImVec2 led(x + size - PX(11), y + PX(11));
     const uint32_t ledColor = typeColor ? typeColor : local ? kLocalColor : kAccent;
-    if (playing || flash > 0)
+    if (small)
+    {
+        dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + PX(4), y + PX(3)), Col(Mix(kEngraveColor, 0xffffff, p.HasSound() ? 0.35f : 0.0f)), PadName(pad).c_str());
+        if (p.HasSound())
+        {
+            // its name on two lines, parted between words
+            const std::string title = SoundTitle(p);
+            const float w = size - PX(7), lh = m_fontLabel->FontSize + PX(1), ty = y + PX(6) + lh;
+            const bool two = ty + lh * 2 <= y + size - PX(3); // the smallest window has room for one
+            size_t cut = title.size();
+            if (two && TextWidth(m_fontLabel, title.c_str()) > w)
+            {
+                cut = 0;
+                for (size_t k = title.find_first_of(" _-"); k != std::string::npos && TextWidth(m_fontLabel, title.substr(0, k).c_str()) <= w; k = title.find_first_of(" _-", k + 1)) cut = k;
+                if (!cut) // one long word
+                    for (cut = title.size(); cut > 1 && ((static_cast<unsigned char>(title[cut - 1]) & 0x80) || TextWidth(m_fontLabel, title.substr(0, cut).c_str()) > w); --cut) {}
+            }
+            TextClipped(m_fontLabel, x + PX(4), ty, w, kTextColor, title.substr(0, cut));
+            const size_t rest = title.find_first_not_of(" _-", cut);
+            if (cut < title.size() && rest != std::string::npos) TextClipped(m_fontLabel, x + PX(4), ty + lh, w, kTextColor, title.substr(rest));
+        }
+        if (playing && p.HasSound())
+        {
+            const float bw = size - PX(8);
+            dl->AddRectFilled(ImVec2(x + PX(4), y + size - PX(4)), ImVec2(x + PX(4) + bw, y + size - PX(2)), Col(0x000000, 0.4f));
+            dl->AddRectFilled(ImVec2(x + PX(4), y + size - PX(4)), ImVec2(x + PX(4) + bw * std::clamp(playhead, 0.0f, 1.0f), y + size - PX(2)), Col(ledColor, 0.9f));
+        }
+        return;
+    }
+    // on a pad lit by Live the small print needs more light
+    const LiveState liveState = engine.Live(pad);
+    const uint32_t dim = liveState == LiveState::None ? kDimColor : Mix(kTextColor, ledColor, 0.25f);
+    const ImVec2 led(x + size - PX(11), y + PX(11));
+    if (liveState == LiveState::Waiting || liveState == LiveState::Stopping) {} // the beats left are there
+    else if (playing || flash > 0)
     {
         dl->AddCircleFilled(led, PX(6), Col(ledColor, 0.25f));
         dl->AddCircleFilled(led, PX(3), Col(ledColor));
@@ -1625,10 +1783,10 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
         dl->AddCircleFilled(led, PX(3), p.HasSound() ? Col(ledColor, 0.35f) : Col(0x1b1d20));
     Engrave(x + PX(9), y + PX(6), PadName(pad).c_str());
     const char key[2] = {kPadKeyNames[index], 0};
-    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + PX(9), y + size - PX(8) - m_fontLabel->FontSize), Col(kDimColor), key);
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + PX(9), y + size - PX(8) - m_fontLabel->FontSize), Col(dim), key);
     const std::string note = NoteName(p.note);
     const float nw = TextWidth(m_fontLabel, note.c_str());
-    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + size - PX(9) - nw, y + size - PX(8) - m_fontLabel->FontSize), Col(kDimColor),
+    dl->AddText(m_fontLabel, m_fontLabel->FontSize, ImVec2(x + size - PX(9) - nw, y + size - PX(8) - m_fontLabel->FontSize), Col(dim),
                 note.c_str());
 
     // the sound
@@ -1644,12 +1802,13 @@ void EditorUi::DrawPad(int index, float x, float y, float size)
         if (sub.empty())
         {
             if (const SoundInfo* s = m_plugin.Info(p.assetId); s && !s->unavailable.empty()) sub = "unavailable";
+            else if (const LiveStep step = m_plugin.LiveStepOfPad(pad); step != LiveStep::Off) sub = std::string("sync ") + LiveStepName(step);
             else if (p.sync != SyncMode::Off) sub = std::string("sync ") + kSyncNames[int(p.sync)];
             else if (p.mode != PadMode::OneShot) sub = kModeNames[int(p.mode)];
         }
         if (!sub.empty())
             TextClipped(m_fontLabel, x + PX(9), ty + m_fontSmall->FontSize + PX(2), size - PX(18),
-                        sub == "failed" || sub == "unavailable" || sub == "sign in" ? kWarnColor : kDimColor, sub);
+                        sub == "failed" || sub == "unavailable" || sub == "sign in" ? kWarnColor : dim, sub);
     }
     // where it plays
     if (playing && p.HasSound())
@@ -1740,7 +1899,25 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
 
     // choke and velocity curve
     Engrave(ix, cy, "CHOKE GROUP");
+    if (m_plugin.Kit().live) Engrave(ix + iw * 0.5f + PX(4), cy, "LIVE: STARTS EVERY");
     cy += m_fontLabel->FontSize + PX(3);
+    if (m_plugin.Kit().live)
+    {
+        // half the width for each
+        const float half = iw * 0.5f - PX(4);
+        if (Button("chokemenu", p.choke ? ("Group " + std::to_string(p.choke)).c_str() : "Off", ix, cy, half, PX(24), p.choke > 0)) ImGui::OpenPopup("choke");
+        ImGui::SetItemTooltip("Pads in one group cut each other off. In Live the next one takes over on its bar, like clips on one track.");
+        ImGui::SetNextWindowPos(ImVec2(ix, cy + PX(28)));
+        if (ImGui::BeginPopup("choke"))
+        {
+            for (int c = 0; c <= 8; ++c)
+                if (ImGui::Selectable(c ? ("Group " + std::to_string(c)).c_str() : "Off", p.choke == c)) m_plugin.EditPad(pad, [c](Pad& q) { q.choke = c; });
+            ImGui::EndPopup();
+        }
+        const LiveStep s = LiveStepButton("padstep", p.liveStart, true, ix + half + PX(8), cy, half, PX(24));
+        if (s != LiveStep::Count) m_plugin.EditPad(pad, [s](Pad& q) { q.liveStart = s; });
+    }
+    else
     {
         const char* chokes[] = {"Off", "1", "2", "3", "4", "5", "6", "7", "8"};
         const int c = Segmented("choke", chokes, 9, std::min(p.choke, 8), ix, cy, iw, PX(24));
@@ -1781,18 +1958,20 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
         std::string info;
         const SoundInfo* s = p.HasSound() ? m_plugin.Info(p.assetId) : nullptr;
         const double bpm = m_plugin.EffectiveBpm();
+        const SyncMode used = LiveSync(m_plugin.Kit(), pad, s); // in Live a loop that is off is stretched
         if (!p.HasSound())
             info = "";
         else if (!s || s->bpm <= 0)
             info = "The sound's tempo is not known: it plays at its own speed.";
-        else if (p.sync == SyncMode::Off)
+        else if (used == SyncMode::Off)
             info = Fmt("%.1f BPM, plays at its own speed.", s->bpm);
         else
         {
             info = Fmt("%.1f", s->bpm) + Fmt(" BPM -> %.1f BPM", bpm);
-            info += p.sync == SyncMode::Pitch ? Fmt(", %.2fx speed", bpm / s->bpm) : Fmt(", %.2fx length", s->bpm / bpm);
+            info += used == SyncMode::Pitch ? Fmt(", %.2fx speed", bpm / s->bpm) : Fmt(", %.2fx length", s->bpm / bpm);
             if (p.sync == SyncMode::Slice)
                 if (const int n = m_plugin.SliceCount(p.assetId); n > 0) info += ", " + std::to_string(n) + " slices";
+            if (used != p.sync) info += " (Live: stretched)";
         }
         TextClipped(m_fontSmall, ix, cy, iw, kDimColor, info);
     }
@@ -3874,6 +4053,10 @@ void EditorUi::DrawHelp()
           "Tune moves in semitones, with Shift in tenths of one.");
     Point("Tempo sync: loops follow the host's tempo (Host) or the kit's own. Pitch speeds the loop up like a record; "
                       "Slice and Stretch keep its pitch.");
+    Point("Live: builds music from loops, like clips in Ableton Live. Press a loop: it starts on the next bar and repeats until you press it again, "
+          "which stops it on the bar. While the DAW plays (and Host is on) the bars are the song's; otherwise the first loop starts at once and the others follow it. "
+          "A pad can have a step of its own, from 1/8 to 8 bars; drum hits play at once. Pads of one choke group take over from each other.");
+    Point("8 x 8 shows the four banks at once, as on a Launchpad: A bottom left, B above it, C and D on the right. The keys play the outlined bank.");
     Point("Delay and reverb: each pad sends to them with its DELAY and REVERB knobs; under the pads (and on FX) they are set up, "
           "and their MIX sends the whole kit as well.");
     Point("FX: one effect per bank and one on the master, then delay, reverb and the compressor / limiter. "

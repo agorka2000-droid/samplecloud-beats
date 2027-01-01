@@ -45,6 +45,15 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   release, start and end markers on the waveform (they move finer than the mouse, with a close-up
   of the marker while it moves; drag the middle to move the whole part), one shot, mono, gate and
   loop modes, eight choke groups.
+- **Live: music from loops,** like clips in Ableton Live or on a Launchpad. Switch on *Live* above
+  the pads and press a loop: it starts on the next bar, repeats, and stops on a bar when you press
+  it again. While the host plays (and *Host* is on) the bars are the song's; otherwise the first loop
+  starts at once and the others follow it. The step is the kit's (1/8 to 8 bars) or a pad's own;
+  drum hits play at once unless their pad has a step. Loops are fitted to the tempo and repeat on the
+  grid, so files that are not exactly a bar long stay together. Pads of one choke group take over
+  from each other, like clips on one track. A waiting pad blinks and shows the beats left.
+- **4 x 4 or 8 x 8:** one bank, or all four at once in the layout of a Launchpad's drum mode (A bottom
+  left, B above it, C and D on the right). The computer's keys play the outlined bank.
 - **Delay and reverb sends per pad:** the DELAY and REVERB knobs of a pad send it to them (after its
   envelope, pan and filter); the strip under the pads sets them up (time, feedback, tone; size,
   tone, pre-delay), and their MIX sends the whole kit as before. Saved like the filter.
@@ -207,7 +216,7 @@ and gets the server when the first one closes.
 | `get_status` | instances, the kit each has open, unsaved changes, tempo, sounds still loading, the account |
 | `get_kit` | the pads with their sounds and settings, and the pattern as text; `raw` gives sample.cloud's kit JSON |
 | `list_kits`, `open_kit`, `new_kit` | your kits, public ones, kit files on this computer; open one by id, path or as JSON. An open kit with unsaved changes stays, unless `discard_changes` |
-| `edit_kit`, `save_kit`, `delete_kit` | title, tempo, volume, visibility; save on sample.cloud or as a file. A copy (`as_new`) is private unless `visibility` is given; the pads' own files are uploaded only with `upload_files` and `rights` |
+| `edit_kit`, `save_kit`, `delete_kit` | title, tempo, volume, visibility, Live; save on sample.cloud or as a file. A copy (`as_new`) is private unless `visibility` is given; the pads' own files are uploaded only with `upload_files` and `rights` |
 | `search_sounds` | the search of the sample.cloud API (`GET /v1/assets`): words or a description (`mode: semantic`), type, instrument, genre, mood, attribute, tag and what to leave out, tempo, key, pack, `similar_to`, `goes_with`, `no_attribution`, sort, facets, pages |
 | `list_search_terms`, `get_sound` | the terms the search takes; everything about one sound |
 | `set_pads`, `move_pad` | sounds (catalog ids or files) and any settings on up to 64 pads at once, as one undo step; waits until they are loaded |
@@ -262,6 +271,9 @@ deletes it. The uploaded 0.3 s tone stays in the account.
 
 `scbeats_mcp_test` calls the MCP server over HTTP as an assistant would, without sample.cloud.
 
+`scbeats_live_test` plays pads on the grid and checks where each repeat falls, to 2 ms. The test
+host's `--gui 10 --live` opens the editor with a Live kit that plays.
+
 On Linux the plugin builds and plays with the host's generic parameter view: the editor
 (`src/editor_ui.cpp`) is portable, only its X11 window is still missing.
 
@@ -271,6 +283,7 @@ On Linux the plugin builds and plays with the host's generic parameter view: the
 |---|---|
 | `src/beats_plugin.*` | the CLAP plugin: ports, parameters, state, GUI, the kit model on the main thread |
 | `src/engine.*` | voices and buses on the audio thread; programs published lock-free |
+| `src/engine_live.cpp` | Live: pads that start, repeat and stop on the grid |
 | `src/fx.*` | the effects |
 | `src/stretch.*` | slice and WSOLA time stretching, ported from the site's `stretch.worker.ts` |
 | `src/kit.*` | the site's kit format |

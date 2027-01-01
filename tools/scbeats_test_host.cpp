@@ -1,6 +1,6 @@
 // scbeats_test_host: loads the built SampleCloud Beats .clap like a DAW would, without a DAW.
 //
-//   scbeats_test_host <plugin.clap> [--out folder] [--gui seconds [--screenshot gui.bmp]]
+//   scbeats_test_host <plugin.clap> [--out folder] [--gui seconds [--live] [--screenshot gui.bmp]]
 //
 // It writes two test sounds (a kick and a one-bar loop at 100 BPM) into the folder, puts them on
 // pads through the plugin's CLAP state (like a saved project), plays notes offline and checks:
@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -242,6 +243,7 @@ struct Host
 {
     const clap_plugin* plugin = nullptr;
     double tempo = 0; ///< 0: no transport
+    double beat = -1; ///< where the song is, which runs then; -1: stopped
 
     void Pump(double seconds)
     {
@@ -312,6 +314,15 @@ struct Host
             transport.header = {sizeof(transport), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0};
             transport.flags = CLAP_TRANSPORT_HAS_TEMPO;
             transport.tempo = tempo;
+            if (beat >= 0)
+            {
+                transport.flags |= CLAP_TRANSPORT_IS_PLAYING | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+                transport.song_pos_beats = clap_beattime(std::llround(beat * double(CLAP_BEATTIME_FACTOR)));
+                transport.tsig_num = transport.tsig_denom = 4;
+                // as clap-wrapper gives it with VST3: where the bar starts, without its number
+                transport.bar_start = clap_beattime(std::floor(beat / 4) * 4) * CLAP_BEATTIME_FACTOR;
+                beat += n / kSampleRate * tempo / 60;
+            }
             clap_process pr{};
             pr.steady_time = -1;
             pr.frames_count = n;
@@ -351,7 +362,7 @@ std::string Pad(const std::string& file, int note, const char* sync, const std::
 }
 
 #if defined(_WIN32)
-void RunGui(const clap_plugin* plugin, double seconds)
+void RunGui(const clap_plugin* plugin, double seconds, const std::function<void(double)>& play)
 {
     const auto* gui = static_cast<const clap_plugin_gui*>(plugin->get_extension(plugin, CLAP_EXT_GUI));
     Check(gui != nullptr, "plugin has a gui extension");
@@ -374,9 +385,10 @@ void RunGui(const clap_plugin* plugin, double seconds)
     win.win32 = parent;
     Check(gui->set_parent(plugin, &win), "gui.set_parent");
     gui->show(plugin);
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(int(seconds * 1000));
+    const auto begin = std::chrono::steady_clock::now(), end = begin + std::chrono::milliseconds(int(seconds * 1000));
     while (std::chrono::steady_clock::now() < end && IsWindow(parent))
     {
+        if (play) play(std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
         if (g_callbackRequested.exchange(false)) plugin->on_main_thread(plugin);
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
@@ -399,18 +411,20 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::printf("usage: scbeats_test_host <plugin.clap> [--out folder] [--gui seconds [--screenshot gui.bmp]]\n");
+        std::printf("usage: scbeats_test_host <plugin.clap> [--out folder] [--gui seconds [--live] [--screenshot gui.bmp]]\n");
         return 2;
     }
     const fs::path pluginPath = fs::u8path(argv[1]);
     fs::path outDir = fs::current_path() / "test_render";
     double guiSeconds = 0;
+    bool guiLive = false; // the editor with a Live kit that plays
     std::string screenshot;
     for (int i = 2; i < argc; ++i)
     {
         const std::string a = argv[i];
         if (a == "--out" && i + 1 < argc) outDir = fs::u8path(argv[++i]);
         else if (a == "--gui" && i + 1 < argc) guiSeconds = std::atof(argv[++i]);
+        else if (a == "--live") guiLive = true;
         else if (a == "--screenshot" && i + 1 < argc) screenshot = argv[++i];
     }
     fs::create_directories(outDir);
@@ -641,6 +655,26 @@ int main(int argc, char** argv)
         }
     }
 
+    {
+        // Live through the plugin: the loop of 100 BPM, fitted to the song's 120, on its bars
+        MemStream s;
+        s.data = stateJson(true);
+        s.data.insert(s.data.find("\"bpm\":120"), "\"live\":true,");
+        Check(state->load(plugin, &s.in), "a Live kit loads");
+        host.tempo = 120;
+        host.Pump(1.5);
+        host.Play({}, 0.1);
+        host.Pump(1.5);
+        host.beat = 6.5; // 0.75 s before bar 3
+        const Render r = host.Play({{0, Ev::NoteOn, 39, 1}, {uint32_t(0.1 * kSampleRate), Ev::NoteOff, 39, 0}}, 5.5);
+        Check(r.Peak(0, 0.745) < 1e-4 && r.Peak(0.75, 0.8) > 0.05, "Live: the loop waits for the song's bar" + Fmt(" (%.3f)", r.Peak(0.75, 0.8)));
+        Check(r.Peak(2.75, 2.8) > 0.05 && r.Peak(4.75, 4.8) > 0.05 && r.Energy(4.75, 5.5) > 0, "and repeats each bar without being held");
+        host.beat = -1;
+        const Render stopped = host.Play({}, 1);
+        Check(stopped.Peak(0.1, 1) < 1e-4, "the song stops: the loop too");
+        host.tempo = 0;
+    }
+
     if (guiSeconds > 0)
     {
         // effects on, so the editor shows each one's picture
@@ -651,14 +685,64 @@ int main(int argc, char** argv)
                               {0, Ev::Param, kParamReverbMix, 0.3}, {0, Ev::Param, kParamCompThreshold, 0.7}};
         host.Play(ev, 0.1);
     }
-    plugin->stop_processing(plugin);
-    plugin->deactivate(plugin);
+    std::function<void(double)> play;
+    double played = 0;
+    if (guiLive)
+    {
+        // all four banks full, loops in A and B, some playing, one waiting, one to stop
+        const char* const names[] = {"Dusty Break 100", "Deep Sub Bass", "Rhodes Chords Dm", "Kalimba Melody", "Vocal Chop", "Shaker Loop", "Kick Round", "Snare Tight",
+                                     "Closed Hat", "Crash Long", "Clap Wide", "Impact FX", "Guitar Strum", "Extraordinarily", "Tom Low", "Pad Strings"};
+        std::string banks, sounds;
+        for (int b = 0; b < 4; ++b)
+        {
+            std::string pads;
+            for (int i = 0; i < 16; ++i)
+            {
+                // a name of its own for each: the sound is known by its path
+                const fs::path file = fs::absolute(outDir / ("live_" + std::to_string(b * 16 + i) + ".wav"));
+                fs::copy_file(i < 6 ? loop : kick, file, fs::copy_options::overwrite_existing);
+                pads += (i ? "," : "") + Pad(file.u8string(), 36 + b * 16 + i, "off", i == 1 ? ",\"live_start\":\"2\",\"choke\":1" : "");
+                sounds += (sounds.empty() ? "" : ",") + ("\"file:" + JsonEscape(file.u8string())) + "\":{\"title\":\"" + names[i] + "\"" +
+                          (i < 6 ? ",\"sample_type\":\"loop\",\"bpm\":100}" : "}");
+            }
+            banks += (b ? "," : "") + ("{\"pads\":[" + pads + "]}");
+        }
+        MemStream s;
+        s.data = "{\"format\":\"SampleCloud Beats\",\"version\":1,\"kit\":{\"version\":1,\"volume\":0.5,\"bpm\":120,\"live\":true,\"banks\":[" + banks + "]},\"sounds\":{" + sounds + "}}";
+        Check(state->load(plugin, &s.in), "the Live kit loads");
+        host.Pump(2.5);
+        host.tempo = 0;
+        play = [&](double now) {
+            const double from = played;
+            for (; played < now; played += kBlock / kSampleRate)
+            {
+                std::vector<Ev> ev;
+                const auto at = [&](double t, int key) {
+                    if (t >= played && t < played + kBlock / kSampleRate) ev.push_back({0, Ev::NoteOn, key, 0.8});
+                };
+                // the picture is the editor's 90th frame, about 1.5 s in: the grid begins then minus a bit
+                at(0, 36), at(0, 38), at(0, 53), at(0, 84), at(0.6, 37), at(0.6, 70), at(0.7, 38);
+                host.Play(ev, kBlock / kSampleRate);
+                if (played - from > 0.5) break; // the window was held up
+            }
+        };
+    }
+    if (!play)
+    {
+        plugin->stop_processing(plugin);
+        plugin->deactivate(plugin);
+    }
 #if defined(_WIN32)
     if (guiSeconds > 0)
     {
-        RunGui(plugin, guiSeconds);
+        RunGui(plugin, guiSeconds, play);
     }
 #endif
+    if (play)
+    {
+        plugin->stop_processing(plugin);
+        plugin->deactivate(plugin);
+    }
     plugin->destroy(plugin);
     entry->deinit();
     std::printf("%s: %d failure(s)\n", g_failures ? "FAILED" : "PASSED", g_failures);

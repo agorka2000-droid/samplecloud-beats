@@ -61,6 +61,9 @@ void Engine::Prepare(double sampleRate, uint32_t maxFrames)
     m_comp.Prepare(sampleRate);
     m_volume.coef = float(1.0 - std::exp(-1.0 / (0.02 * sampleRate)));
     m_volume.Init(-1);
+    m_waits = {};
+    m_liveOn = m_liveSong = false;
+    m_liveBeat = m_liveNext = m_liveOrigin = 0;
     for (auto& v : m_voices)
     {
         v.active = false;
@@ -118,7 +121,7 @@ void Engine::StopAudition() { PushCommand({Command::Type::StopAudition, -1, 0});
 // audio thread
 // =====================================================================================
 
-void Engine::BeginBlock(uint32_t frames, double bpm)
+void Engine::BeginBlock(uint32_t frames, double bpm, const SongGrid& song)
 {
     m_bpm = bpm;
     // a newer program: the old one goes back to the main thread
@@ -145,6 +148,8 @@ void Engine::BeginBlock(uint32_t frames, double bpm)
     for (auto& bus : m_bus)
         for (auto& ch : bus) std::fill(ch.begin(), ch.begin() + std::min<size_t>(frames, ch.size()), 0.0f);
 
+    LiveBegin(frames, bpm, song);
+
     // the editor's commands
     size_t r = m_cmdRead.load(std::memory_order_relaxed);
     const size_t w = m_cmdWrite.load(std::memory_order_acquire);
@@ -157,10 +162,12 @@ void Engine::BeginBlock(uint32_t frames, double bpm)
         case Command::Type::PadDown: Trigger(c.pad, c.value, c.hit); break;
         case Command::Type::PadUp: Untrigger(c.pad, c.hit); break;
         case Command::Type::Hush:
+            m_waits[size_t(c.pad)].what = LiveWait::What::None;
             for (auto& v : m_voices)
                 if (v.active && v.pad == c.pad) Release(v, 0.03f);
             break;
         case Command::Type::StopAll:
+            for (auto& wait : m_waits) wait.what = LiveWait::What::None;
             for (auto& v : m_voices)
                 if (v.active) Release(v, 0.02f);
             break;
@@ -179,6 +186,9 @@ void Engine::BeginBlock(uint32_t frames, double bpm)
             v->loop = c.loop;
             v->paused = false;
             v->cutFade = false;
+            v->live = false;
+            v->lenBeats = 0;
+            v->fade = 1;
             v->stage = Voice::Stage::Decay;
             v->env = v->level = v->sustain = 0.9f;
             v->decayCoef = 0;
@@ -268,11 +278,16 @@ double Engine::RateOf(const Voice& v) const
 void Engine::Trigger(int pad, int velocity, uint32_t hit)
 {
     if (pad < 0 || pad >= kPads) return;
+    if (!LiveHit(pad, velocity, hit)) Start(pad, velocity, hit);
+}
+
+Engine::Voice* Engine::Start(int pad, int velocity, uint32_t hit)
+{
     m_hits[size_t(pad)].fetch_add(1, std::memory_order_relaxed);
-    if (!m_current) return;
+    if (!m_current) return nullptr;
     const Pad& p = m_current->pads[size_t(pad)];
     const AudioPtr& buf = m_current->play[size_t(pad)];
-    if (!p.HasSound() || !buf || buf->Frames() == 0) return;
+    if (!p.HasSound() || !buf || buf->Frames() == 0) return nullptr;
     // choke: pads in the same group cut each other off
     if (p.choke)
         for (auto& v : m_voices)
@@ -283,7 +298,7 @@ void Engine::Trigger(int pad, int velocity, uint32_t hit)
             if (v.active && v.pad == pad) Release(v, 0.008f);
     const double frames = double(buf->Frames());
     const double a = std::min(p.start, p.end) * frames, b = std::max(p.start, p.end) * frames;
-    if (b - a < 0.002 * buf->sampleRate) return;
+    if (b - a < 0.002 * buf->sampleRate) return nullptr;
     Voice* v = FreeVoice();
     v->active = true;
     v->pad = pad;
@@ -304,12 +319,16 @@ void Engine::Trigger(int pad, int velocity, uint32_t hit)
     v->decayCoef = float(1.0 - std::exp(-1.0 / (double(std::max(0.001f, p.decay)) / 4.0 * m_sr)));
     v->serial = ++m_serial;
     v->hit = hit;
+    v->live = false;
+    v->lenBeats = 0;
+    v->fade = 1;
     UpdateFilters(*v, p, true);
+    return v;
 }
 
 void Engine::Untrigger(int pad, uint32_t hit)
 {
-    if (!m_current || pad < 0 || pad >= kPads) return;
+    if (!m_current || pad < 0 || pad >= kPads || LiveLetGo(pad)) return;
     for (auto& v : m_voices)
         if (v.active && v.pad == pad && (!hit || v.hit == hit) && !m_current->pads[size_t(pad)].PlaysToEnd() && v.stage != Voice::Stage::Release)
             Release(v, m_current->pads[size_t(pad)].release);
@@ -333,13 +352,25 @@ void Engine::NoteOff(int key)
 
 void Engine::AllNotesOff()
 {
+    for (auto& w : m_waits) w.what = LiveWait::What::None;
     for (auto& v : m_voices)
         if (v.active) Release(v, 0.02f);
 }
 
 void Engine::RenderVoices(uint32_t from, uint32_t to)
 {
-    if (to <= from) return;
+    while (from < to)
+    {
+        m_frame = from;
+        const uint32_t next = m_liveOn ? LiveRun(from, to) : to;
+        RenderSpan(from, next);
+        from = next;
+    }
+    m_frame = to;
+}
+
+void Engine::RenderSpan(uint32_t from, uint32_t to)
+{
     for (auto& v : m_voices)
     {
         if (!v.active || v.paused) continue;
@@ -407,6 +438,7 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
             }
             else if (v.pos >= v.to)
             {
+                if (v.lenBeats > 0) continue; // silent until it repeats on the grid
                 v.active = false;
                 break;
             }
@@ -415,6 +447,11 @@ void Engine::RenderVoices(uint32_t from, uint32_t to)
             {
                 const float remaining = float((v.to - v.pos) / rate);
                 if (remaining < cutLen) g *= std::max(0.0f, remaining / cutLen);
+            }
+            if (v.fade < 1)
+            {
+                g *= v.fade;
+                v.fade = std::min(1.0f, v.fade + v.fadeStep);
             }
             float s0 = Hermite(d0, n, v.pos, v.loop, lf, lt);
             if (hpOn) s0 = v.hp.Run(s0, 0);
@@ -534,6 +571,7 @@ void Engine::EndBlock(float* outL, float* outR, uint32_t frames, const FxSetting
     }
     for (int i = 0; i < kPads; ++i) m_playhead[size_t(i)].store(head[size_t(i)], std::memory_order_relaxed);
     m_auditionSounding.store(audition, std::memory_order_relaxed);
+    LiveShow();
 }
 
 void Engine::ResetFx()

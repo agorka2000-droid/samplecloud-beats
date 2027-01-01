@@ -124,6 +124,12 @@ public:
     /// The tempo loops follow: the host's (when on and given) or the kit's.
     double EffectiveBpm() const;
 
+    // Live: loops on the song's grid, or on each other's (part of the kit)
+    void SetLive(bool on);
+    void SetLiveStart(LiveStep step);
+    /// What the pad waits for now; Off: it plays at once.
+    LiveStep LiveStepOfPad(int pad) const;
+
     // playing from the editor
     void PadDown(int pad, int velocity) { m_engine.PadDown(pad, velocity); }
     void PadUp(int pad) { m_engine.PadUp(pad); }
