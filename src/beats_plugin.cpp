@@ -6,7 +6,7 @@
 #include "mcp/mcp_hub.h"
 #include "plugin_info.h"
 #include "settings.h"
-#include "stretch.h"
+#include "loop_render.h"
 
 #include <algorithm>
 #include <cmath>
@@ -80,16 +80,9 @@ bool SamePad(const Pad& a, const Pad& b)
 {
     return a.assetId == b.assetId && a.note == b.note && a.gainDb == b.gainDb && a.pan == b.pan && a.tune == b.tune && a.attack == b.attack &&
            a.decay == b.decay && a.sustain == b.sustain && a.release == b.release && a.mode == b.mode && a.choke == b.choke &&
-           a.velocity == b.velocity && a.start == b.start && a.end == b.end && a.sync == b.sync && a.hpHz == b.hpHz && a.hpQ == b.hpQ &&
+           a.velocity == b.velocity && a.start == b.start && a.end == b.end && a.sync == b.sync && a.shift == b.shift && a.feel == b.feel && a.hpHz == b.hpHz && a.hpQ == b.hpQ &&
            a.lpHz == b.lpHz && a.lpQ == b.lpQ && a.delaySend == b.delaySend && a.reverbSend == b.reverbSend &&
            a.liveStart == b.liveStart;
-}
-
-std::string RenderKey(const std::string& id, SyncMode mode, double scale)
-{
-    char b[48];
-    std::snprintf(b, sizeof b, "|%s|%.5f", SyncKey(mode), scale);
-    return id + b;
 }
 
 double ClampParam(clap_id id, double v)
@@ -532,10 +525,7 @@ void BeatsPlugin::AssignSound(int pad, const std::string& assetId, const SoundIn
     if (pad < 0 || pad >= kPads) return;
     m_info[assetId] = info;
     RecordUndo("sound", false);
-    Pad& p = m_kit.pads[size_t(pad)];
-    p.assetId = assetId;
-    p.start = 0;
-    p.end = 1;
+    SetSound(m_kit.pads[size_t(pad)], assetId);
     MarkDirty();
     Rebuild();
     PreviewPad(pad);
@@ -559,10 +549,7 @@ int BeatsPlugin::AssignFiles(int pad, const std::vector<std::string>& paths)
         if (const size_t dot = info.title.find_last_of('.'); dot != std::string::npos) info.title.resize(dot);
         info.publisher = "Your computer";
         m_info[id] = info;
-        Pad& p = m_kit.pads[size_t(target)];
-        p.assetId = id;
-        p.start = 0;
-        p.end = 1;
+        SetSound(m_kit.pads[size_t(target)], id);
         ++placed;
     }
     if (placed)
@@ -576,14 +563,7 @@ int BeatsPlugin::AssignFiles(int pad, const std::vector<std::string>& paths)
 
 void BeatsPlugin::ClearPad(int pad)
 {
-    EditPad(
-        pad,
-        [](Pad& p) {
-            p.assetId.clear();
-            p.start = 0;
-            p.end = 1;
-        },
-        true);
+    EditPad(pad, [](Pad& p) { SetSound(p, {}); }, true);
 }
 
 void BeatsPlugin::MovePad(int from, int to, bool copy)
@@ -905,8 +885,7 @@ void BeatsPlugin::Rebuild()
     struct Job
     {
         std::string key, id;
-        SyncMode mode;
-        double scale;
+        LoopRender render;
         AudioPtr base;
     };
     std::vector<Job> jobs;
@@ -917,6 +896,7 @@ void BeatsPlugin::Rebuild()
         const double soundBpm = info ? info->bpm : 0;
         const LiveStep step = LiveStepOf(m_kit, i, info);
         const bool loop = step != LiveStep::Off && IsLoopPad(p, info);
+        if (p.sync != SyncMode::Stretch) p.shift = 0; // one that only Live stretches keeps its key, as on the site
         p.sync = LiveSync(m_kit, i, info);
         prog->pads[size_t(i)] = p;
         prog->liveStep[size_t(i)] = step;
@@ -926,11 +906,11 @@ void BeatsPlugin::Rebuild()
         prog->base[size_t(i)] = base;
         prog->play[size_t(i)] = base;
         // as long on the grid at every tempo: from the sound itself
-        if (loop && base) prog->liveBeats[size_t(i)] = LiveLoopBeats(std::fabs(p.end - p.start) * double(base->Frames()) / base->sampleRate, soundBpm);
+        if (loop && base) prog->liveBeats[size_t(i)] = LiveLoopBeats(std::fabs(p.end - p.start) * double(base->Frames()) / base->sampleRate, FeltBpm(p, soundBpm));
         prog->soundBpm[size_t(i)] = soundBpm;
-        const double scale = StretchScale(p, soundBpm, bpm);
-        if (!base || scale <= 0) continue;
-        const std::string key = RenderKey(p.assetId, p.sync, scale);
+        const LoopRender render = LoopRenderFor(p, soundBpm, bpm);
+        if (!base || !render) continue;
+        const std::string key = RenderKey(p.assetId, render);
         if (auto it = m_renders.find(key); it != m_renders.end())
         {
             prog->play[size_t(i)] = it->second;
@@ -943,7 +923,7 @@ void BeatsPlugin::Rebuild()
         {
             // until it is rendered the pad plays the loop at its own tempo, as on the site
             m_renderWanted[key] = true;
-            jobs.push_back({key, p.assetId, p.sync, scale, base});
+            jobs.push_back({key, p.assetId, render, base});
         }
     }
     prog->audition = m_audition;
@@ -958,7 +938,7 @@ void BeatsPlugin::Rebuild()
             for (const auto& j : jobs)
             {
                 int slices = 0;
-                AudioPtr out = j.mode == SyncMode::Slice ? SliceStretch(*j.base, j.scale, &slices) : WsolaStretch(*j.base, j.scale);
+                AudioPtr out = RenderLoop(*j.base, j.render, &slices);
                 {
                     std::lock_guard<std::mutex> lock(m_renderMutex);
                     m_renderDone.push_back({j.key, j.id, out, slices});

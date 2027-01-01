@@ -79,6 +79,9 @@ struct Pad
     float start = 0;    ///< fraction of the sound
     float end = 1;
     SyncMode sync = SyncMode::Off;
+    /// Written by the site's Loop Mixer, so that the loops of a mix stay together in its key and tempo.
+    int shift = 0;      ///< with sync Stretch: semitones that leave the loop's length alone, -12..12
+    float feel = 1;     ///< the tempo the loop is fitted to, over the kit's: 0.5 is half time; 0.125..8
     /// The pad's filters, 12 dB/octave: a high-pass (low cut) and a low-pass (high cut), each with
     /// a resonance (Q; 0.707 is flat). At the ends of the range they are off.
     float hpHz = kFilterMinHz;
@@ -128,9 +131,9 @@ nlohmann::json KitFileFromJson(nlohmann::json j);
 
 /// What a pad's sound is: every field but the trigger note (moving and copying between pads).
 void CopySound(const Pad& from, Pad& to);
-
-/// Slice and stretch: the loop's new length over its old one at this tempo; 0 when it plays as it is.
-double StretchScale(const Pad& p, double soundBpm, double bpm);
+/// Puts another sound on a pad: it plays whole, and what fitted the old one to a mix goes. An empty
+/// id clears the pad.
+void SetSound(Pad& pad, const std::string& assetId);
 
 const char* ModeKey(PadMode m);
 const char* SyncKey(SyncMode m);

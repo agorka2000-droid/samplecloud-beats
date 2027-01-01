@@ -7,6 +7,8 @@
 // - stretch: WSOLA (waveform-similarity overlap-add). Windows of ~46 ms are taken from the input at
 //   the stretched rate, each one shifted by up to a quarter window to where it best continues the
 //   previous one, and overlap-added. Reads wrap around, so the result still loops seamlessly.
+// - fit (FitLoop): stretch that leaves the attacks as they are and on the beat, then a resampling
+//   that transposes: for a loop with a shift (the site's Loop Mixer). A port of the site's stretch.ts.
 // `scale` is the new length over the old (the loop's tempo / the kit's tempo).
 
 #include "audio_file.h"
@@ -24,5 +26,8 @@ AudioPtr SliceStretch(const AudioBuffer& in, double scale, int* slices = nullptr
 
 /// The loop time-stretched by WSOLA.
 AudioPtr WsolaStretch(const AudioBuffer& in, double scale);
+
+/// The loop in another tempo and key: `semitones` higher, its length times scale.
+AudioPtr FitLoop(const AudioBuffer& in, double scale, int semitones);
 
 } // namespace scbeats

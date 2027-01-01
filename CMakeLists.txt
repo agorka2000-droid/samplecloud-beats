@@ -10,6 +10,7 @@
 #   scbeats_test_host       plays notes through the built .clap and checks what comes out (ctest)
 #   scbeats_cloud_check     the kit code against sample.cloud with the signed-in account (by hand)
 #   scbeats_undo_test       undo and redo of the kit (ctest)
+#   scbeats_kit_test        site kits kept and played, Loop Mixer fits (ctest)
 #   scbeats_kit_file_test   opening .json files as kits (ctest)
 #   scbeats_live_test       pads on the grid: starts, repeats, stops (ctest)
 #   scbeats_mcp_test        the MCP server and its tools over HTTP, without sample.cloud (ctest)
@@ -103,6 +104,7 @@ set(SCBEATS_SOURCES
     src/plugin_info.h.in
     src/settings.cpp
     src/settings.h
+    src/loop_render.cpp
     src/stretch.cpp
     src/stretch.h
 )
@@ -273,6 +275,15 @@ if(SCBEATS_BUILD_TESTS)
     set_target_properties(scbeats_kit_file_test PROPERTIES FOLDER tools)
     add_test(NAME scbeats_kit_file COMMAND scbeats_kit_file_test)
     set_tests_properties(scbeats_kit_file PROPERTIES ENVIRONMENT "SAMPLECLOUD_API=http://127.0.0.1:1")
+
+    add_executable(scbeats_kit_test tools/scbeats_kit_test.cpp)
+    target_link_libraries(scbeats_kit_test PRIVATE SampleCloudBeats-impl samplecloud::samplecloud)
+    target_include_directories(scbeats_kit_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    if(WIN32)
+        target_compile_definitions(scbeats_kit_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    set_target_properties(scbeats_kit_test PROPERTIES FOLDER tools)
+    add_test(NAME scbeats_kit COMMAND scbeats_kit_test)
 
     add_executable(scbeats_live_test tools/scbeats_live_test.cpp)
     target_link_libraries(scbeats_live_test PRIVATE SampleCloudBeats-impl samplecloud::samplecloud)

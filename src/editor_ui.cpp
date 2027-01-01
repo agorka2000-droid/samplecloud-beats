@@ -1968,7 +1968,8 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
         else
         {
             info = Fmt("%.1f", s->bpm) + Fmt(" BPM -> %.1f BPM", bpm);
-            info += used == SyncMode::Pitch ? Fmt(", %.2fx speed", bpm / s->bpm) : Fmt(", %.2fx length", s->bpm / bpm);
+            info += used == SyncMode::Pitch ? Fmt(", %.2fx speed", bpm / s->bpm) : Fmt(", %.2fx length", s->bpm / (bpm * double(p.feel)));
+            if (p.sync == SyncMode::Stretch && p.shift) info += Fmt(", %+.0f st", double(p.shift)); // from the Loop Mixer
             if (p.sync == SyncMode::Slice)
                 if (const int n = m_plugin.SliceCount(p.assetId); n > 0) info += ", " + std::to_string(n) + " slices";
             if (used != p.sync) info += " (Live: stretched)";

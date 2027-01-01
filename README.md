@@ -65,6 +65,8 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   tap it). Three ways, as on the site: *Pitch* speeds the loop up like a record; *Slice* cuts it
   at its attacks and lays the slices on the new grid; *Stretch* time-stretches it (WSOLA). Slice and
   Stretch keep the pitch and are rendered in the background, so playing never waits.
+  Kits from the site's Loop Mixer keep and play what it wrote for a loop: a shift in semitones and
+  half or double time.
 - **The catalog in the plugin:** search, one-shots or loops, instrument, character and genre.
   Click a sound to hear its preview, double-click it or drag it onto a pad: it plays in full
   quality from the lossless web copy (FLAC, what the site's pads play), signed in or not. A sound
@@ -286,6 +288,7 @@ On Linux the plugin builds and plays with the host's generic parameter view: the
 | `src/engine_live.cpp` | Live: pads that start, repeat and stop on the grid |
 | `src/fx.*` | the effects |
 | `src/stretch.*` | slice and WSOLA time stretching, ported from the site's `stretch.worker.ts` |
+| `src/loop_render.*` | what a loop plays at the kit's tempo: sliced, stretched or transposed |
 | `src/kit.*` | the site's kit format |
 | `src/cloud_session.*` | sign-in, search, downloads, previews, kits (background threads) |
 | `src/pattern.*`, `src/offline_render.*` | the site's step pattern; rendering it with an engine of its own |

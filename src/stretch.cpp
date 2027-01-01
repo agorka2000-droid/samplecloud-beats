@@ -230,4 +230,189 @@ AudioPtr WsolaStretch(const AudioBuffer& in, double scale)
     return result;
 }
 
+namespace
+{
+/// A loop stretched to outLen samples, its pitch kept. `anchors` are input positions (attacks,
+/// ascending) whose surroundings are copied as they are to where they fall in the output, so a hit
+/// is neither smeared nor doubled; what lies between them takes all the stretching. The windows are
+/// laid evenly around the output, so they add up to the same level at the loop's seam as elsewhere.
+std::vector<std::vector<float>> StretchAround(const AudioBuffer& in, size_t outLen, const std::vector<size_t>& anchors)
+{
+    const long long n = (long long)in.Frames();
+    const long long len = (long long)outLen;
+    const long long N = 1LL << int(std::lround(std::log2(in.sampleRate * 0.046)));
+    const long long H = N / 2;
+    const double tol = double(N / 4);
+    const double scale = double(len) / double(n);
+    // a whole number of windows around the output: the hop is H give or take a little
+    const long long frames = std::max<long long>(2, std::llround(double(len) / double(H)));
+    std::vector<std::vector<float>> out(in.channels.size(), std::vector<float>(outLen, 0.0f));
+    std::vector<float> sum(outLen, 0.0f), win(size_t(N), 0.0f);
+    for (long long i = 0; i < N; ++i) win[size_t(i)] = float(0.5 - 0.5 * std::cos(2 * kPi * double(i) / double(N)));
+    // positions are window centres within 0..n; the padding covers a window plus the search either side
+    const long long pad = 3 * N;
+    const std::vector<float> x = Wrapped(Mono(in), size_t(pad));
+    std::vector<std::vector<float>> ext;
+    for (const auto& c : in.channels) ext.push_back(Wrapped(c, size_t(pad)));
+    auto wrap = [](long long i, long long m) { return ((i % m) + m) % m; };
+    // similarity of the natural continuation and a candidate (window centres), on every 4th sample
+    // of the half window where the two overlap
+    auto corr = [&](long long p, long long q) {
+        double s = 0, ea = 0, eb = 0;
+        for (long long i = -H; i < 0; i += 4)
+        {
+            const double u = x[size_t(pad + p + i)], v = x[size_t(pad + q + i)];
+            s += u * v;
+            ea += u * u;
+            eb += v * v;
+        }
+        return s / std::sqrt(ea * eb + 1e-12);
+    };
+    struct Mark
+    {
+        double from, to;
+    };
+    std::vector<Mark> marks;
+    if (!anchors.empty())
+    {
+        // the anchors either side of the seam, a round earlier and later
+        const double last = double(anchors.back()), first = double(anchors.front());
+        marks.push_back({last - double(n), last * scale - double(len)});
+        for (size_t a : anchors) marks.push_back({double(a), double(a) * scale});
+        marks.push_back({first + double(n), first * scale + double(len)});
+    }
+    constexpr double kNone = 1e300;
+    struct Place
+    {
+        double at, tol, lo, hi;
+    };
+    /// where the window centred at c in the output is read, how far it may shift, and its bounds
+    auto place = [&](double c) -> Place {
+        if (marks.empty()) return {c / scale, tol, -kNone, kNone};
+        size_t k = 0;
+        while (k + 1 < marks.size() && marks[k + 1].to <= c) ++k;
+        const Mark a = marks[k];
+        const Mark b = k + 1 < marks.size() ? marks[k + 1] : Mark{a.from + double(n), a.to + double(len)};
+        const double da = c - a.to, db = b.to - c, h = double(H);
+        // the two windows that cover an attack read it in place, both by the same small shift
+        if (da < h && da <= db) return {a.from + da, in.sampleRate * 0.002, -kNone, kNone};
+        if (db < h) return {b.from - db, in.sampleRate * 0.002, -kNone, kNone};
+        const double t = (da - h) / std::max(1.0, b.to - a.to - 2 * h);
+        const double from = a.from + h, to = b.from - h;
+        // between attacks a window must not reach back over one: it would sound twice
+        return {from + (to - from) * std::clamp(t, 0.0, 1.0), tol, from, std::max(from, to)};
+    };
+    long long prev = 0, prevOut = 0;
+    for (long long m = 0; m < frames; ++m)
+    {
+        const long long c = std::llround(double(m) * double(len) / double(frames));
+        const Place w = place(double(c));
+        long long pos = std::llround(w.at);
+        if (m > 0)
+        {
+            const long long target = wrap(prev + (c - prevOut), n);
+            // the nominal place, on the same side of the wrap as the target
+            const long long shift = pos - target > n / 2 ? -n : target - pos > n / 2 ? n : 0;
+            const double nominal = double(pos + shift);
+            const long long lo = (long long)std::max(std::ceil(nominal - w.tol), std::ceil(std::min(w.lo + double(shift), nominal)));
+            const long long hi = (long long)std::min(std::floor(nominal + w.tol), std::floor(std::max(w.hi + double(shift), nominal)));
+            long long best = pos + shift;
+            double bestScore = -kNone;
+            auto attempt = [&](long long q) {
+                if (q < lo || q > hi) return;
+                const double sc = corr(target, q);
+                if (sc > bestScore)
+                {
+                    bestScore = sc;
+                    best = q;
+                }
+            };
+            // the untouched continuation first, then a coarse search in steps of 2 and the best's neighbours
+            attempt(target);
+            for (long long q = lo; q <= hi; q += 2) attempt(q);
+            const long long coarse = best;
+            attempt(coarse - 1);
+            attempt(coarse + 1);
+            pos = best;
+        }
+        pos = wrap(pos, n);
+        const size_t base = size_t(pad + pos - H);
+        for (size_t ch = 0; ch < ext.size(); ++ch)
+        {
+            long long j = wrap(c - H, len);
+            for (long long i = 0; i < N; ++i)
+            {
+                out[ch][size_t(j)] += ext[ch][base + size_t(i)] * win[size_t(i)];
+                if (++j == len) j = 0;
+            }
+        }
+        long long j = wrap(c - H, len);
+        for (long long i = 0; i < N; ++i)
+        {
+            sum[size_t(j)] += win[size_t(i)];
+            if (++j == len) j = 0;
+        }
+        prev = pos;
+        prevOut = c;
+    }
+    for (auto& o : out)
+        for (size_t i = 0; i < outLen; ++i)
+            if (sum[i] != 0) o[i] /= sum[i];
+    return out;
+}
+
+/// A loop resampled to outLen samples with a windowed sinc (Hann, 16 zero crossings a side), read
+/// around the seam. Played at the same sample rate it is x.size() / outLen times higher.
+std::vector<float> ResampleLoop(const std::vector<float>& x, size_t outLen)
+{
+    if (x.size() == outLen) return x;
+    const double step = double(x.size()) / double(outLen);
+    // going up, what would pass half the sample rate is filtered out, from a little below it
+    const double cut = step > 1 ? 0.95 / step : 1;
+    const long long half = (long long)std::ceil(16 / cut);
+    constexpr int kRes = 512;
+    std::vector<float> table(size_t(half * kRes + 2));
+    for (size_t i = 0; i < table.size(); ++i)
+    {
+        const double t = double(i) / kRes, a = kPi * t * cut;
+        table[i] = t >= double(half) ? 0.0f : float(cut * (a == 0 ? 1 : std::sin(a) / a) * (0.5 + 0.5 * std::cos(kPi * t / double(half))));
+    }
+    const long long pad = half + 1;
+    const std::vector<float> e = Wrapped(x, size_t(pad));
+    std::vector<float> out(outLen);
+    for (size_t i = 0; i < outLen; ++i)
+    {
+        const double p = double(i) * step;
+        const long long k = (long long)p;
+        const double f = p - double(k);
+        double s = 0;
+        for (long long j = -half + 1; j <= half; ++j)
+        {
+            const double u = std::fabs(double(j) - f) * kRes;
+            const size_t q = size_t(u);
+            s += double(e[size_t(pad + k + j)]) * (table[q] + (table[q + 1] - table[q]) * (u - double(q)));
+        }
+        out[i] = float(s);
+    }
+    return out;
+}
+} // namespace
+
+AudioPtr FitLoop(const AudioBuffer& in, double scale, int semitones)
+{
+    const size_t n = in.Frames();
+    if (n == 0 || scale <= 0) return nullptr;
+    const size_t outLen = std::max<size_t>(1, size_t(std::llround(double(n) * scale)));
+    // stretched to what the transposition then shrinks (or grows) to outLen
+    const size_t mid = std::max<size_t>(1, size_t(std::llround(double(outLen) * std::pow(2.0, semitones / 12.0))));
+    auto out = std::make_shared<AudioBuffer>();
+    out->sampleRate = in.sampleRate;
+    if (mid == n)
+        out->channels = in.channels;
+    else
+        out->channels = StretchAround(in, mid, Onsets(Mono(in), in.sampleRate));
+    for (auto& c : out->channels) c = ResampleLoop(c, outLen);
+    return out;
+}
+
 } // namespace scbeats

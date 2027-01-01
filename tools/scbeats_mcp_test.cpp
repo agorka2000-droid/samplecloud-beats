@@ -349,6 +349,18 @@ int main(int argc, char** argv)
     Check(r["title"] == "Another" && r["kit_bpm"] == 90 && r["pads"].empty() && r["pattern"]["tracks"].empty(), "new_kit");
     r = t.Call("open_kit", {{"kit", kit}, {"discard_changes", true}});
     Check(r["pads"].size() == 2 && r["pads"][0]["sound"]["state"] == "ready" && r["pattern"]["tracks"].size() == 2, "open_kit takes get_kit's raw JSON back, pattern too");
+    {
+        // what the Loop Mixer wrote for a loop stays with the sound it was for
+        json mixed = kit;
+        mixed["kit"]["banks"][0]["pads"][0].update({{"sync", "stretch"}, {"shift", -3}, {"feel", 0.5}});
+        r = t.Call("open_kit", {{"kit", mixed}, {"discard_changes", true}});
+        Check(r["pads"][0]["shift"] == -3 && r["pads"][0]["feel"] == 0.5, "a Loop Mixer kit keeps shift and feel");
+        t.Call("set_pads", {{"pads", {{{"pad", "A1"}, {"gain_db", -1}}}}});
+        Check(b.Kit().pads[0].shift == -3 && b.Kit().pads[0].feel == 0.5f, "also when another setting changes");
+        t.Call("set_pads", {{"pads", {{{"pad", "A1"}, {"file", (dir / "tone.wav").string()}}}}});
+        Check(b.Kit().pads[0].shift == 0 && b.Kit().pads[0].feel == 1, "another sound starts without them");
+        t.Call("open_kit", {{"kit", kit}, {"discard_changes", true}});
+    }
     t.Refused("open_kit", {{"kit", {{"a", 1}}}, {"discard_changes", true}}, "is not a kit");
     t.Refused("open_kit", {{"path", hat}, {"discard_changes", true}}, "is not a kit");
     r = t.Call("move_pad", {{"from", "A1"}, {"to", "B1"}, {"copy", true}});

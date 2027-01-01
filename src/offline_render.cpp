@@ -1,6 +1,6 @@
 #include "offline_render.h"
 
-#include "stretch.h"
+#include "loop_render.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,10 +36,10 @@ OfflineResult RenderOffline(const OfflineJob& job, const std::atomic<bool>* canc
         const double soundBpm = own == job.soundBpm.end() ? 0 : own->second;
         prog->base[size_t(i)] = play;
         prog->soundBpm[size_t(i)] = soundBpm;
-        if (const double scale = StretchScale(p, soundBpm, job.bpm); scale > 0)
+        if (const LoopRender render = LoopRenderFor(p, soundBpm, job.bpm))
         {
-            AudioPtr& s = stretched[p.assetId + "|" + SyncKey(p.sync)];
-            if (!s) s = p.sync == SyncMode::Slice ? SliceStretch(*play, scale) : WsolaStretch(*play, scale);
+            AudioPtr& s = stretched[RenderKey(p.assetId, render)];
+            if (!s) s = RenderLoop(*play, render);
             if (s)
             {
                 play = s;

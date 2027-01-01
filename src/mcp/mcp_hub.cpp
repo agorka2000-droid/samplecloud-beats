@@ -1173,7 +1173,14 @@ void McpHub::SetPads(Entry& e, const json& args, Reply reply)
             [&](KitData& kit) {
                 // through the kit's own JSON: the same names, ranges and rounding
                 json j = KitToJson(kit, false);
-                for (const auto& c : *changes) j["banks"][size_t(c.pad / kPadsPerBank)]["pads"][size_t(c.pad % kPadsPerBank)].update(c.fields);
+                for (const auto& c : *changes)
+                {
+                    json& pad = j["banks"][size_t(c.pad / kPadsPerBank)]["pads"][size_t(c.pad % kPadsPerBank)];
+                    // what fitted the old sound to a mix of the Loop Mixer goes with it
+                    if (c.fields.contains("asset_id") && c.fields["asset_id"] != pad["asset_id"])
+                        for (const char* key : {"shift", "feel"}) pad.erase(key);
+                    pad.update(c.fields);
+                }
                 kit = KitFromJson(j);
             },
             std::move(info));

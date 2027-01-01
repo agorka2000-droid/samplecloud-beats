@@ -57,13 +57,6 @@ SyncMode SyncFrom(const std::string& s)
 double Round(double v, double step) { return std::round(v / step) * step; }
 } // namespace
 
-double StretchScale(const Pad& p, double soundBpm, double bpm)
-{
-    if ((p.sync != SyncMode::Slice && p.sync != SyncMode::Stretch) || soundBpm <= 0 || bpm <= 0) return 0;
-    const double scale = soundBpm / bpm;
-    return std::fabs(scale - 1.0) < 0.0005 ? 0 : scale;
-}
-
 const char* ModeKey(PadMode m)
 {
     switch (m)
@@ -194,6 +187,9 @@ json KitToJson(const KitData& kit, bool forServer)
             o["start"] = Round(std::clamp(p.start, 0.0f, 1.0f), 0.00001);
             o["end"] = Round(std::clamp(p.end, 0.0f, 1.0f), 0.00001);
             o["sync"] = SyncKey(p.sync);
+            // only when there is something to say, as the site writes them
+            if (p.shift) o["shift"] = std::clamp(p.shift, -12, 12);
+            if (p.feel != 1) o["feel"] = Round(std::clamp(p.feel, 0.125f, 8.0f), 0.0001);
             o["hp_hz"] = Round(std::clamp(p.hpHz, kFilterMinHz, kFilterMaxHz), 0.1);
             o["hp_q"] = Round(std::clamp(p.hpQ, kFilterMinQ, kFilterMaxQ), 0.001);
             o["lp_hz"] = Round(std::clamp(p.lpHz, kFilterMinHz, kFilterMaxHz), 0.1);
@@ -253,6 +249,8 @@ KitData KitFromJson(const json& j)
             p.start = Num(o, "start", 0, 0, 1);
             p.end = Num(o, "end", 1, 0, 1);
             p.sync = SyncFrom(Str(o, "sync"));
+            p.shift = int(Num(o, "shift", 0, -12, 12));
+            p.feel = Num(o, "feel", 1, 0.125f, 8);
             p.hpHz = Num(o, "hp_hz", kFilterMinHz, kFilterMinHz, kFilterMaxHz);
             p.hpQ = Num(o, "hp_q", kFilterFlatQ, kFilterMinQ, kFilterMaxQ);
             p.lpHz = Num(o, "lp_hz", kFilterMaxHz, kFilterMinHz, kFilterMaxHz);
@@ -314,6 +312,18 @@ json KitFileFromJson(json j)
         }
     }
     return j;
+}
+
+void SetSound(Pad& pad, const std::string& assetId)
+{
+    if (pad.assetId != assetId)
+    {
+        pad.shift = 0;
+        pad.feel = 1;
+    }
+    pad.assetId = assetId;
+    pad.start = 0;
+    pad.end = 1;
 }
 
 void CopySound(const Pad& from, Pad& to)
