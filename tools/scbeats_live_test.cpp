@@ -247,6 +247,21 @@ int main()
         Check(soon > 0.0005f, "it does sound from there");
     }
     {
+        // 50 ms late: for the next bar, unless more is allowed
+        for (const bool more : {false, true})
+        {
+            Rig t;
+            t.song = {true, 0, 4, 0};
+            t.Loop(0, 4, 0.5f);
+            t.Publish();
+            if (more) t.engine.SetLiveLate(0.06);
+            t.To(4.1);
+            t.engine.PadDown(0, 127);
+            t.To(4.2);
+            Check(t.engine.Live(0) == (more ? LiveState::Playing : LiveState::Waiting), more ? "50 ms late, with 60 allowed: plays" : "50 ms late: waits");
+        }
+    }
+    {
         // the song starts while a loop plays, half a bar off
         Rig t;
         t.Loop(0, 4, 0.5f);

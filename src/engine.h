@@ -128,6 +128,9 @@ public:
     void PlayAudition(uint32_t serial, bool loop = false);
     void PauseAudition(bool paused);
     void StopAudition();
+    /// Live: how long after a grid line a hit still counts for it (0..0.1 s). More where a touch takes
+    /// its time to arrive.
+    void SetLiveLate(double seconds) { m_liveLate.store(seconds < 0 ? 0 : seconds > 0.1 ? 0.1 : seconds, std::memory_order_relaxed); }
 
     // ---- audio thread ----
     /// Starts a block: takes a newer program and the editor's commands, clears the buses.
@@ -254,6 +257,7 @@ private:
     uint64_t m_serial = 0;
 
     std::array<LiveWait, kPads> m_waits{};
+    std::atomic<double> m_liveLate{0.030};
     bool m_liveOn = false;
     bool m_liveSong = false;     ///< the grid is the song's
     double m_liveBeat = 0;       ///< at the block's first frame

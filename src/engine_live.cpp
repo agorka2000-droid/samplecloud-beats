@@ -17,7 +17,6 @@ namespace scbeats
 
 namespace
 {
-constexpr double kLateSeconds = 0.030; ///< a hit this much after a grid line still counts for it
 constexpr double kJumpBeats = 0.02;    ///< the song is somewhere else than where it was going
 constexpr double kSeamSeconds = 0.002; ///< a buffer that ends this close to the repeat just goes round
 } // namespace
@@ -167,7 +166,7 @@ bool Engine::LiveHit(int pad, int velocity, uint32_t hit)
     const double now = LiveNow(), line = LiveLine(now, step);
     const double late = std::max(0.0, (now - line) / m_livePerFrame);
     w = {LiveWait::What::Start, line + step, step, velocity, hit};
-    if (late <= kLateSeconds * m_sr)
+    if (late <= m_liveLate.load(std::memory_order_relaxed) * m_sr)
     {
         w.what = LiveWait::What::None;
         LiveStart(pad, velocity, hit, line, late);
@@ -196,7 +195,7 @@ bool Engine::LiveLetGo(int pad)
 void Engine::LiveStop(int pad, double step)
 {
     const double now = LiveNow(), line = LiveLine(now, step);
-    const bool atOnce = (now - line) / m_livePerFrame <= kLateSeconds * m_sr;
+    const bool atOnce = (now - line) / m_livePerFrame <= m_liveLate.load(std::memory_order_relaxed) * m_sr;
     m_waits[size_t(pad)] = {LiveWait::What::Stop, atOnce ? line : line + step, step, 0, 0};
 }
 
