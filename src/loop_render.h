@@ -13,7 +13,7 @@ namespace scbeats
 struct LoopRender
 {
     SyncMode mode = SyncMode::Off; ///< Off: the sound plays as it is
-    double scale = 1;              ///< the loop's new length over its old one
+    double scale = 1;              ///< the loop's new length over its old one, before the pad's tuning shortens it again
     int shift = 0;                 ///< semitones up
 
     explicit operator bool() const { return mode != SyncMode::Off; }

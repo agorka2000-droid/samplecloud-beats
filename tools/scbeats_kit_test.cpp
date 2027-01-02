@@ -154,6 +154,24 @@ int main(int argc, char** argv)
         k.pads[0].autoKey = false, k.pads[0].tune = 0, k.pads[0].sync = SyncMode::Pitch;
         Check(PadKey(k, 0, &loop, 200) == "Am" && PadKey(k, 0, &loop, 103).empty(), "pitch sync moves the key too");
         Check(LoopTempo("Salsa piano montuno, 100 BPM", "loop", 82, 9600) == 100, "a tempo that gives no whole bars: the title's");
+        {
+            // a loop of 4 bars at 108 BPM in a kit of 91, tuned: as long as ever
+            Pad t;
+            AudioBuffer in;
+            in.sampleRate = 48000;
+            in.channels.assign(1, std::vector<float>(size_t(48000 * 960 / 108)));
+            for (size_t i = 0; i < in.channels[0].size(); ++i) in.channels[0][i] = float(std::sin(double(i) * 0.03));
+            bool kept = true;
+            for (const SyncMode mode : {SyncMode::Stretch, SyncMode::Slice})
+                for (const float tune : {0.0f, 2.0f, -5.0f, 0.5f})
+                {
+                    t.sync = mode, t.tune = tune;
+                    const AudioPtr out = RenderLoop(in, LoopRenderFor(t, 108, 91));
+                    const double bars = out ? double(out->Frames()) / 48000 / std::pow(2.0, tune / 12.0) * 91 / 240 : 0;
+                    if (std::fabs(bars - 4) > 0.005) kept = false, std::printf("      %s %+.1f: %.3f bars\n", SyncKey(mode), double(tune), bars);
+                }
+            Check(kept, "Tune leaves a loop that follows the tempo its length");
+        }
         Check(SnapToBar(0.3f, 0.25, 0, 1) == 0.25f && SnapToBar(0.9f, 0.25, 0, 1) == 1 && SnapToBar(0.6f, 0.25, 0, 0.45f) == 0.25f, "markers keep to the bar lines, within their bounds");
         Check(SnapToBar(0.97f, 0.249, 0, 1) == 1 && SnapToBar(0.3f, 0.2, 0.31f, 0.39f) == 0.3f && SnapToBar(0.3f, 0, 0, 1) == 0.3f, "the end is a line; without one nothing moves");
         Check(LoopTempo("Attack loop 75 bpm", "loop", 140, 27430) == 140 && LoopTempo("Loop 100 BPM", "loop", 50, 9600) == 50 && LoopTempo("Loop", "loop", 82, 9600) == 82, "else the catalog's");

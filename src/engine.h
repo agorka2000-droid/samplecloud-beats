@@ -41,6 +41,9 @@ struct Program
     std::array<double, kPads> soundBpm{};
     /// The tempo `play` was rendered for, 0 when it is the sound itself.
     std::array<double, kPads> renderedBpm{};
+    /// False while `play` is a stand-in: the render for this tempo is not ready yet.
+    std::array<bool, kPads> fits;
+    Program() { fits.fill(true); }
     /// Live: the step each pad waits for (Off: none), whether it repeats, and the length of a repeat
     /// in beats (0: not known, it goes round by itself).
     bool live = false;
@@ -185,6 +188,7 @@ private:
         bool live = false;     ///< started by the grid
         bool latched = false;  ///< plays until the pad is hit again
         double anchor = 0;     ///< live: the beat this time round began
+        const void* sound = nullptr; ///< live: which sound it plays, rendered or not
         double lenBeats = 0;   ///< live: a loop that repeats on the grid, after so many beats
         float fade = 1, fadeStep = 0; ///< live: taking over from another voice
         Biquad hp, lp;
@@ -232,6 +236,7 @@ private:
     void LiveStop(int pad, double step);
     void LiveStart(int pad, int velocity, uint32_t hit, double line, double late);
     void LiveRepeat(Voice& v);
+    void LiveFollow(Voice& v);
     void LiveSeam(Voice& v) const;
     void LiveStopAll();
     uint32_t LiveRun(uint32_t from, uint32_t to);

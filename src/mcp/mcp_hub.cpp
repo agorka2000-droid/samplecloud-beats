@@ -1849,7 +1849,7 @@ json McpHub::Tools()
                               "note": {"type": ["integer", "string"], "description": "the MIDI note that plays it, 36 or C2; A1 is 36, A2 37, ... B1 52"},
                               "gain_db": {"type": "number", "minimum": -60, "maximum": 12},
                               "pan": {"type": "number", "minimum": -1, "maximum": 1},
-                              "tune": {"type": "number", "minimum": -48, "maximum": 48, "description": "semitones; changes the speed too"},
+                              "tune": {"type": "number", "minimum": -48, "maximum": 48, "description": "semitones; changes the speed too, except of a loop with sync slice or stretch, which keeps its length"},
                               "attack": {"type": "number", "minimum": 0, "maximum": 10, "description": "seconds, as decay and release"},
                               "decay": {"type": "number", "minimum": 0, "maximum": 10},
                               "sustain": {"type": "number", "minimum": 0, "maximum": 1},

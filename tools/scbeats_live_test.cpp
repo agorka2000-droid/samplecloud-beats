@@ -4,6 +4,7 @@
 
 #include "beats_plugin.h"
 #include "engine.h"
+#include "render_queue.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace scbeats;
@@ -43,6 +45,8 @@ struct Rig
     KitData kit = EmptyKit();
     std::array<AudioPtr, kPads> sounds;
     std::array<double, kPads> bpm{};
+    std::array<AudioPtr, kPads> rendered; ///< what plays instead of the sound
+    bool waits = false;                   ///< the renders are not ready
     std::vector<float> out;
     SongGrid song;
     bool songMoves = true;
@@ -71,6 +75,8 @@ struct Rig
             info.bpm = bpm[k];
             p->pads[k] = kit.pads[k];
             p->play[k] = p->base[k] = sounds[k];
+            if (rendered[k]) p->play[k] = rendered[k];
+            p->fits[k] = !waits;
             p->soundBpm[k] = bpm[k];
             p->liveStep[k] = LiveStepOf(kit, i, &info);
             p->liveLoop[k] = p->liveStep[k] != LiveStep::Off && IsLoopPad(kit.pads[k], &info);
@@ -135,6 +141,68 @@ void At(const std::vector<double>& got, const std::vector<double>& want, const s
     Check(ok, what + (ok ? "" : ": " + Text(got) + ", not " + Text(want)));
 }
 } // namespace
+
+/// A loop started before its render is ready is on the beat as soon as there is one.
+void TestFollow()
+{
+    const auto beats = [](double beat) {
+        auto b = std::make_shared<AudioBuffer>();
+        b->sampleRate = kRate;
+        b->channels.assign(1, std::vector<float>(size_t(beat * 16), 0.001f));
+        for (int k = 0; k < 16; ++k)
+            for (size_t i = 0; i < 400; ++i) b->channels[0][size_t(k * beat) + i] = 0.3f;
+        return b;
+    };
+    Rig t;
+    t.Loop(0, 16, 0.3f);
+    t.rendered[0] = beats(kBeat * 0.8); // too fast, as the sound itself
+    t.waits = true;
+    t.Publish();
+    t.To(1);
+    t.engine.PadDown(0, 127);
+    t.To(3.3);
+    t.rendered[0] = beats(kBeat);
+    t.waits = false;
+    t.Publish();
+    t.To(18.5);
+    std::vector<double> want{1, 1.8, 2.6};
+    for (int k = 4; k <= 18; ++k) want.push_back(k);
+    At(t.Clicks(), want, "a loop whose render comes late goes on with it on the beat, and repeats on it");
+}
+
+/// Changes one after another, faster than the loops are rendered: those of the last one all come.
+void TestQueue()
+{
+    AudioPtr sound = Click(6, 0.3f);
+    RenderQueue queue;
+    LoopRender render;
+    render.mode = SyncMode::Stretch;
+    for (int change = 0; change < 6; ++change)
+    {
+        std::vector<RenderQueue::Job> jobs;
+        for (int i = 0; i < 5; ++i)
+        {
+            render.scale = 1.1 + 0.01 * i + (i < 3 ? 0 : 0.1 * change); // three stay as they were
+            jobs.push_back({RenderKey(std::to_string(i), render), std::to_string(i), render, sound});
+        }
+        queue.Want(jobs, {});
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    std::vector<std::string> got;
+    for (int i = 0; i < 2000 && std::count(got.begin(), got.end(), RenderKey("4", render)) == 0; ++i)
+    {
+        for (auto& d : queue.Take())
+            if (d.audio) got.push_back(d.key);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    bool all = true;
+    for (int i = 0; i < 5; ++i)
+    {
+        render.scale = 1.1 + 0.01 * i + (i < 3 ? 0 : 0.5);
+        all = all && std::count(got.begin(), got.end(), RenderKey(std::to_string(i), render)) >= 1;
+    }
+    Check(all, "changes in a row: every loop of the last one is rendered (" + std::to_string(got.size()) + " in all)");
+}
 
 /// Loops that a hit starts and the next one stops, and the pads that stop: without Live.
 /// A loop hit near the end of one that plays waits for that one's next time round, not for a bar more.
@@ -219,6 +287,8 @@ void TestLatch()
 int main()
 {
     TestJoin();
+    TestFollow();
+    TestQueue();
     TestLatch();
     {
         Rig t;

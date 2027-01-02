@@ -207,6 +207,7 @@ void Engine::LiveStart(int pad, int velocity, uint32_t hit, double line, double 
     v->live = true;
     v->anchor = line;
     v->pos += late * RateOf(*v);
+    v->sound = m_current->base[size_t(pad)].get();
     if (!m_current->liveLoop[size_t(pad)]) return;
     // its length on the grid; with an unknown tempo it repeats as long as it is
     v->lenBeats = m_current->liveBeats[size_t(pad)];
@@ -240,7 +241,29 @@ void Engine::LiveRepeat(Voice& v)
     n->from = a;
     n->to = b;
     n->pos = a;
+    n->sound = m_current->base[pad].get();
     if (m_current->liveBeats[pad] > 0) n->lenBeats = m_current->liveBeats[pad];
+    LiveSeam(*n);
+}
+
+/// Its loop has been rendered for the tempo (or the tuning) meanwhile: on with that, where the grid is now.
+void Engine::LiveFollow(Voice& v)
+{
+    const size_t pad = size_t(v.pad);
+    const Pad& p = m_current->pads[pad];
+    const AudioPtr& buf = m_current->play[pad];
+    // another sound or length waits for the next time round
+    if (!m_current->fits[pad] || !buf || buf == v.buf || !buf->Frames() || !p.HasSound() || !m_current->liveLoop[pad] ||
+        v.sound != m_current->base[pad].get() || std::fabs(m_current->liveBeats[pad] - v.lenBeats) > 1e-6)
+        return;
+    const double frames = double(buf->Frames());
+    const double a = std::min(p.start, p.end) * frames, b = std::max(p.start, p.end) * frames;
+    if (b - a < 0.002 * buf->sampleRate) return;
+    Voice* n = CrossFade(v);
+    n->buf = buf;
+    n->from = a;
+    n->to = b;
+    n->pos = a + std::max(0.0, LiveNow() - n->anchor) / m_livePerFrame * RateOf(*n);
     LiveSeam(*n);
 }
 
@@ -259,6 +282,8 @@ uint32_t Engine::LiveRun(uint32_t from, uint32_t to)
     }
     for (auto& v : m_voices)
         if (v.active && v.live && v.lenBeats > 0 && v.stage != Voice::Stage::Release && due(v.anchor + v.lenBeats)) LiveRepeat(v);
+    for (auto& v : m_voices)
+        if (v.active && v.live && v.lenBeats > 0 && v.stage != Voice::Stage::Release && v.buf != m_current->play[size_t(v.pad)]) LiveFollow(v);
     for (int i = 0; i < kPads; ++i)
     {
         LiveWait& w = m_waits[size_t(i)];

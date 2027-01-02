@@ -17,7 +17,8 @@ LoopRender LoopRenderFor(const Pad& p, double soundBpm, double bpm)
 {
     LoopRender r;
     if ((p.sync != SyncMode::Slice && p.sync != SyncMode::Stretch) || soundBpm <= 0 || bpm <= 0) return r;
-    const double scale = FeltBpm(p, soundBpm) / bpm;
+    // tuned up it is read faster: as much longer, so that it still takes its bars
+    const double scale = FeltBpm(p, soundBpm) / bpm * std::pow(2.0, double(p.tune) / 12);
     const int shift = p.sync == SyncMode::Stretch ? p.shift : 0;
     if (std::fabs(scale - 1.0) < 0.0005 && !shift) return r;
     r.mode = p.sync;

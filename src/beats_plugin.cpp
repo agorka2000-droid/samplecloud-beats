@@ -1039,13 +1039,7 @@ void BeatsPlugin::Rebuild()
     m_renderedForBpm = bpm;
     auto prog = std::make_unique<Program>();
     prog->live = m_kit.live;
-    struct Job
-    {
-        std::string key, id;
-        LoopRender render;
-        AudioPtr base;
-    };
-    std::vector<Job> jobs;
+    std::vector<RenderQueue::Job> jobs;
     for (int i = 0; i < kPads; ++i)
     {
         const SoundInfo* info = Info(m_kit.pads[size_t(i)].assetId);
@@ -1074,10 +1068,10 @@ void BeatsPlugin::Rebuild()
             m_renderOrder.erase(std::remove(m_renderOrder.begin(), m_renderOrder.end(), key), m_renderOrder.end());
             m_renderOrder.push_back(key);
         }
-        else if (!m_renderWanted.count(key))
+        else
         {
             // until it is rendered the pad plays the loop at its own tempo, as on the site
-            m_renderWanted[key] = true;
+            prog->fits[size_t(i)] = false;
             jobs.push_back({key, p.assetId, render, base});
         }
     }
@@ -1086,22 +1080,7 @@ void BeatsPlugin::Rebuild()
     m_engine.Publish(std::move(prog));
     m_engine.CollectGarbage();
 
-    if (!jobs.empty())
-    {
-        // one job renders what this program wants; a newer rebuild replaces it if it has not started
-        m_renderJobs.Post([this, jobs] {
-            for (const auto& j : jobs)
-            {
-                int slices = 0;
-                AudioPtr out = RenderLoop(*j.base, j.render, &slices);
-                {
-                    std::lock_guard<std::mutex> lock(m_renderMutex);
-                    m_renderDone.push_back({j.key, j.id, out, slices});
-                }
-                m_hostRequests.RequestCallback();
-            }
-        });
-    }
+    m_renderJobs.Want(std::move(jobs), [this] { m_hostRequests.RequestCallback(); });
 }
 
 void BeatsPlugin::PurgeUnused()
@@ -1299,14 +1278,8 @@ void BeatsPlugin::OnMainThread()
         }
     }
     {
-        std::vector<RenderDone> done;
+        for (auto& d : m_renderJobs.Take())
         {
-            std::lock_guard<std::mutex> lock(m_renderMutex);
-            done.swap(m_renderDone);
-        }
-        for (auto& d : done)
-        {
-            m_renderWanted.erase(d.key);
             if (!d.audio) continue;
             m_renders[d.key] = d.audio;
             m_renderOrder.push_back(d.key);

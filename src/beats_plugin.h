@@ -10,6 +10,7 @@
 #include "clap_host_requests.h"
 #include "cloud_session.h"
 #include "engine.h"
+#include "render_queue.h"
 #include "kit.h"
 #include "pad_lights.h"
 #include "params.h"
@@ -307,16 +308,7 @@ private:
     std::string m_auditionId;
     double m_renderedForBpm = 0;
 
-    struct RenderDone
-    {
-        std::string key, assetId;
-        AudioPtr audio;
-        int slices = 0;
-    };
-    std::mutex m_renderMutex;
-    std::vector<RenderDone> m_renderDone;
-    std::map<std::string, bool> m_renderWanted; ///< main thread: keys asked for, not done yet
-    LatestJobThread m_renderJobs;
+    RenderQueue m_renderJobs;
 
     // parameters and tempo (any thread)
     std::array<std::atomic<double>, kParamIdEnd> m_params{};
