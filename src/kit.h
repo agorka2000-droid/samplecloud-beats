@@ -59,6 +59,15 @@ const char* LiveStepKey(LiveStep s); ///< in the kit's JSON: "auto", "off", "1/8
 /// def when it is none of them.
 LiveStep LiveStepFrom(const std::string& key, LiveStep def);
 
+/// A pad that stops sounds instead of playing one.
+enum class StopPad : uint8_t
+{
+    None,
+    All,
+    Group, ///< the pads of its choke group; everything when it is in none
+};
+const char* StopPadKey(StopPad s); ///< in the kit's JSON: "", "all", "group"
+
 constexpr float kFilterMinHz = 20, kFilterMaxHz = 20000;
 constexpr float kFilterFlatQ = 0.7071f, kFilterMinQ = 0.5f, kFilterMaxQ = 10;
 
@@ -92,6 +101,8 @@ struct Pad
     float delaySend = 0;
     float reverbSend = 0;
     LiveStep liveStart = LiveStep::Auto; ///< while the kit is Live
+    bool latch = false; ///< mode Loop: a hit starts it and the next one stops it, no holding
+    StopPad stop = StopPad::None; ///< only without a sound
 
     bool HpOn() const { return hpHz > kFilterMinHz * 1.01f; }
     bool LpOn() const { return lpHz < kFilterMaxHz * 0.99f; }

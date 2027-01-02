@@ -84,7 +84,7 @@ bool SamePad(const Pad& a, const Pad& b)
            a.decay == b.decay && a.sustain == b.sustain && a.release == b.release && a.mode == b.mode && a.choke == b.choke &&
            a.velocity == b.velocity && a.start == b.start && a.end == b.end && a.sync == b.sync && a.shift == b.shift && a.feel == b.feel && a.hpHz == b.hpHz && a.hpQ == b.hpQ &&
            a.lpHz == b.lpHz && a.lpQ == b.lpQ && a.delaySend == b.delaySend && a.reverbSend == b.reverbSend &&
-           a.liveStart == b.liveStart;
+           a.liveStart == b.liveStart && a.latch == b.latch && a.stop == b.stop;
 }
 
 double ClampParam(clap_id id, double v)
@@ -298,7 +298,13 @@ bool BeatsPlugin::Init()
     }
     m_uiZoom = LoadUiZoom();
     // the pad lights are the standalone app's: in a DAW the controller belongs to the DAW
-    if (m_host && m_host->get_extension && m_host->get_extension(m_host, CLAP_WRAPPER_STANDALONE_FEATURES))
+    const void* standalone = m_host && m_host->get_extension ? m_host->get_extension(m_host, CLAP_WRAPPER_STANDALONE_FEATURES) : nullptr;
+    if (standalone)
+    {
+        m_setup = std::make_unique<StandaloneSetup>(m_host, *static_cast<const clap_wrapper_standalone_features_t*>(standalone));
+        if (const auto stop = ReadSetting("stop_control"); stop.is_number_unsigned()) m_stopControl = stop.get<uint32_t>();
+    }
+    if (standalone)
         if (auto io = MakeMidiIo()) m_lights = std::make_unique<PadLights>(m_engine, std::move(io), LoadPadLights());
     Rebuild();
     McpHub::Instance().Register(this, [this] { m_hostRequests.RequestCallback(); });
@@ -372,6 +378,8 @@ void BeatsPlugin::HandleEvent(const clap_event_header* ev)
         const auto* n = reinterpret_cast<const clap_event_note*>(ev);
         if (n->key < 0 || n->key >= 128) break;
         const int velocity = std::max(1, int(std::lround(n->velocity * 127.0)));
+        const uint8_t midi[3] = {uint8_t(0x90 | (n->channel & 15)), uint8_t(n->key), uint8_t(velocity)};
+        if (TakeControl(midi, 3)) break;
         if (m_lights) m_lights->Note(n->key, velocity, n->channel);
         m_engine.NoteOn(n->key, velocity);
         break;
@@ -392,6 +400,7 @@ void BeatsPlugin::HandleEvent(const clap_event_header* ev)
     {
         const auto* m = reinterpret_cast<const clap_event_midi*>(ev);
         const uint8_t status = m->data[0] & 0xF0;
+        if (TakeControl(m->data, 3)) break;
         if (status == 0x90)
         {
             if (m_lights && m->data[2]) m_lights->Note(m->data[1] & 0x7F, m->data[2] & 0x7F, m->data[0] & 0x0F);
@@ -407,6 +416,7 @@ void BeatsPlugin::HandleEvent(const clap_event_header* ev)
     {
         const auto* x = reinterpret_cast<const clap_event_midi_sysex*>(ev);
         if (m_lights) m_lights->Sysex(x->buffer, x->size);
+        if (x->buffer) TakeControl(x->buffer, x->size);
         break;
     }
     case CLAP_EVENT_PARAM_VALUE:
@@ -582,6 +592,7 @@ int BeatsPlugin::AssignFiles(int pad, const std::vector<std::string>& paths)
 void BeatsPlugin::ClearPad(int pad)
 {
     EditPad(pad, [](Pad& p) { SetSound(p, {}); }, true);
+    m_engine.Hush(pad);
 }
 
 void BeatsPlugin::MovePad(int from, int to, bool copy)
@@ -673,6 +684,9 @@ void BeatsPlugin::PreviewPad(int pad)
 {
     // in Live a hit would switch the pad on or off; one that plays takes the change as it repeats
     if (LiveStepOfPad(pad) != LiveStep::Off) return;
+    // a latched loop: only one that plays goes on with the change
+    const Pad& p = m_kit.pads[size_t(pad)];
+    if (p.mode == PadMode::Loop && p.latch && m_engine.Playhead(pad) < 0) return;
     m_engine.Hush(pad);
     m_engine.PadDown(pad, 110);
 }
@@ -891,8 +905,59 @@ void BeatsPlugin::RequestSounds()
     }
 }
 
+uint32_t BeatsPlugin::ControlOf(const uint8_t* d, size_t size)
+{
+    if (size < 1) return 0;
+    if (d[0] == 0xF0) return size == 6 && d[1] == 0x7F && d[3] == 0x06 ? 0xF0u | uint32_t(d[4]) << 8 : 0; // MIDI Machine Control
+    if (d[0] == 0xFA || d[0] == 0xFB || d[0] == 0xFC) return d[0];
+    if (size < 2) return 0;
+    switch (d[0] & 0xF0)
+    {
+    case 0x90: return size > 2 && d[2] ? uint32_t(d[0]) | uint32_t(d[1] & 127) << 8 : 0;
+    case 0xB0: return size > 2 && d[2] && d[1] < 120 ? uint32_t(d[0]) | uint32_t(d[1] & 127) << 8 : 0;
+    case 0xC0: return uint32_t(d[0]) | uint32_t(d[1] & 127) << 8;
+    default: return 0;
+    }
+}
+
+std::string BeatsPlugin::ControlName(uint32_t c)
+{
+    const int number = int(c >> 8 & 127);
+    const std::string channel = ", channel " + std::to_string((c & 15) + 1);
+    switch (c & 0xFF)
+    {
+    case 0: return {};
+    case 0xF0: return number == 1 ? "MMC Stop" : number == 2 ? "MMC Play" : "MMC " + std::to_string(number);
+    case 0xFA: return "MIDI Start";
+    case 0xFB: return "MIDI Continue";
+    case 0xFC: return "MIDI Stop";
+    default: break;
+    }
+    if ((c & 0xF0) == 0x90) return "Note " + NoteName(number) + channel;
+    return ((c & 0xF0) == 0xB0 ? "CC " : "Program ") + std::to_string(number) + channel;
+}
+
+bool BeatsPlugin::TakeControl(const uint8_t* data, size_t size)
+{
+    const bool learn = m_stopLearn.load(std::memory_order_relaxed);
+    const uint32_t stop = m_stopControl.load(std::memory_order_relaxed);
+    if (!learn && !stop) return false;
+    const uint32_t control = ControlOf(data, size);
+    if (!control) return false;
+    if (learn)
+    {
+        m_stopControl.store(control, std::memory_order_relaxed);
+        m_stopLearn.store(false, std::memory_order_relaxed);
+        return true;
+    }
+    if (control != stop) return false;
+    m_engine.AllNotesOff();
+    return true;
+}
+
 std::string BeatsPlugin::PadTitle(const Pad& p) const
 {
+    if (p.stop != StopPad::None && !p.HasSound()) return "STOP";
     if (!p.HasSound()) return {};
     if (const SoundInfo* s = Info(p.assetId); s && !s->title.empty()) return s->title;
     if (!p.IsLocalFile()) return p.assetId;
@@ -904,7 +969,7 @@ std::string BeatsPlugin::PadTitle(const Pad& p) const
 uint32_t BeatsPlugin::PadColor(int pad) const
 {
     const Pad& p = m_kit.pads[size_t(pad)];
-    if (!p.HasSound()) return 0;
+    if (!p.HasSound()) return p.stop != StopPad::None ? 0xE0463Cu : 0;
     static const std::vector<std::string> kNoPaths;
     const SoundInfo* info = Info(p.assetId);
     return PadTypeColor(PadTypeOf(info ? info->instrumentPaths : kNoPaths, PadTitle(p)));
@@ -918,7 +983,7 @@ void BeatsPlugin::UpdateLights()
     {
         const Pad& p = m_kit.pads[size_t(i)];
         const uint32_t color = PadColor(i);
-        looks[size_t(i)] = {p.note, color ? color : 0x4fb3ffu, p.HasSound()};
+        looks[size_t(i)] = {p.note, color ? color : 0x4fb3ffu, p.HasSound() || p.stop != StopPad::None, p.mode == PadMode::Loop && p.latch};
     }
     m_lights->SetLooks(looks);
 }

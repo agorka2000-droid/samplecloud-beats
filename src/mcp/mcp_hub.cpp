@@ -151,6 +151,7 @@ constexpr PadNumber kPadNumbers[] = {
 const char* const kModes[] = {"oneshot", "mono", "gate", "loop"};
 const char* const kSyncs[] = {"off", "pitch", "slice", "stretch"};
 const char* const kPadSteps[] = {"auto", "off", "1/8", "1/4", "1/2", "1", "2", "4", "8"};
+const char* const kStops[]= {"none", "all", "group"};
 const char* const kKitSteps[] = {"1/8", "1/4", "1/2", "1", "2", "4", "8"};
 
 json PadToJson(const KitData& kit, int pad)
@@ -1149,6 +1150,11 @@ void McpHub::SetPads(Entry& e, const json& args, Reply reply)
                 if (key == "mode") OneOf(*it, "mode", kModes);
                 else if (key == "sync") OneOf(*it, "sync", kSyncs);
                 else if (key == "live_start") OneOf(*it, "live_start", kPadSteps);
+                else if (key == "stop") OneOf(*it, "stop", kStops);
+                else if (key == "latch")
+                {
+                    if (!it->is_boolean()) Fail("\"latch\" is true or false");
+                }
                 else
                 {
                     const auto n = std::find_if(std::begin(kPadNumbers), std::end(kPadNumbers), [&](const PadNumber& k) { return key == k.key; });
@@ -1837,6 +1843,8 @@ json McpHub::Tools()
                               "sustain": {"type": "number", "minimum": 0, "maximum": 1},
                               "release": {"type": "number", "minimum": 0, "maximum": 10},
                               "mode": {"type": "string", "enum": ["oneshot", "mono", "gate", "loop"], "description": "oneshot: to the end, hits overlap; mono: to the end, a new hit cuts the last; gate: while held; loop: repeats while held"},
+                              "stop": {"type": "string", "enum": ["none", "all", "group"], "description": "a pad without a sound that stops everything, or the pads of its choke group"},
+                              "latch": {"type": "boolean", "description": "mode loop: a hit starts it and the next one stops it, without holding"},
                               "choke": {"type": "integer", "minimum": 0, "maximum": 16, "description": "pads of one group cut each other off (open and closed hat); 0 none"},
                               "velocity": {"type": "number", "minimum": 0, "maximum": 1, "description": "how much the level follows the velocity of a hit; not a hit's velocity"},
                               "start": {"type": "number", "minimum": 0, "maximum": 1, "description": "the part played, as fractions of the sound"},

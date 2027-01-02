@@ -13,6 +13,7 @@
 #include "kit.h"
 #include "pad_lights.h"
 #include "params.h"
+#include "standalone_setup.h"
 
 #include <clap/clap.h>
 
@@ -150,6 +151,18 @@ public:
     std::string PadTitle(const Pad& p) const;
     /// Lights on the controller's pads; nullptr outside the standalone app.
     PadLights* Lights() const { return m_lights.get(); }
+    /// The standalone app's audio and MIDI ports; nullptr outside it.
+    StandaloneSetup* Setup() const { return m_setup.get(); }
+
+    // The controller's button for Stop (standalone app; in a DAW its notes are the project's). The
+    // next button, note or transport message after LearnStop(true) is it, and then plays nothing.
+    void LearnStop(bool on) { m_stopLearn.store(on, std::memory_order_relaxed); }
+    bool LearningStop() const { return m_stopLearn.load(std::memory_order_relaxed); }
+    uint32_t StopControl() const { return m_stopControl.load(std::memory_order_relaxed); }
+    void SetStopControl(uint32_t control) { m_stopControl.store(control, std::memory_order_relaxed); }
+    /// A MIDI message as a control, 0 when it is none (a release, a clock).
+    static uint32_t ControlOf(const uint8_t* data, size_t size);
+    static std::string ControlName(uint32_t control);
 
     // status line
     const std::string& Status() const { return m_status; }
@@ -255,6 +268,10 @@ private:
     std::unique_ptr<EditorWindow> m_editor;
     std::unique_ptr<PadLights> m_lights; ///< set in Init, before any audio
     void UpdateLights();
+    std::unique_ptr<StandaloneSetup> m_setup;
+    std::atomic<bool> m_stopLearn{false};
+    std::atomic<uint32_t> m_stopControl{0};
+    bool TakeControl(const uint8_t* data, size_t size); ///< audio thread: true when it was the Stop button
     const clap_host_gui* m_hostGui = nullptr;
     double m_hostScale = 0;   ///< from the host's set_scale; 0 if it gave none
     double m_systemScale = 1; ///< the window's monitor (Windows)

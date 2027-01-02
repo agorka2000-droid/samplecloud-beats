@@ -151,10 +151,19 @@ void OrangatorWindow::Close()
     m_state.reset();
 }
 
-void OrangatorWindow::Resize(int width, int height)
+int OrangatorWindow::Pad() const { return m_state ? m_state->pad : -1; }
+
+void OrangatorWindow::Place(int x, int y, int width, int height, bool visible)
 {
-    if (m_state && width > 0 && height > 0)
-        if (const auto hwnd = m_state->Handle()) MoveWindow(hwnd, 0, 0, width, height, TRUE);
+    if (!m_state || width <= 0 || height <= 0) return;
+    const HWND hwnd = m_state->Handle();
+    if (!hwnd) return;
+    RECT now{};
+    GetWindowRect(hwnd, &now);
+    MapWindowPoints(nullptr, GetParent(hwnd), reinterpret_cast<POINT*>(&now), 2);
+    if (now.left != x || now.top != y || now.right - now.left != width || now.bottom - now.top != height) MoveWindow(hwnd, x, y, width, height, TRUE);
+    const bool shown = (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
+    if (shown != visible) ShowWindow(hwnd, visible ? SW_SHOWNA : SW_HIDE);
 }
 
 bool OrangatorWindow::RequestApply()

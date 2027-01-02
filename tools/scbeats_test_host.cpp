@@ -14,7 +14,7 @@
 #include "params.h"
 
 #include <clap/clap.h>
-#include <clapwrapper/standalone_features.h>
+#include "fake_standalone.h"
 
 #include <algorithm>
 #include <atomic>
@@ -113,8 +113,7 @@ const clap_host kHost = {
     [](const clap_host_t*, const char* id) -> const void* {
         if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kHostParams;
         if (!std::strcmp(id, CLAP_EXT_STATE)) return &kHostState;
-        static const clap_wrapper_standalone_features kNothing{};
-        if (g_standalone && !std::strcmp(id, CLAP_WRAPPER_STANDALONE_FEATURES)) return &kNothing;
+        if (g_standalone && !std::strcmp(id, CLAP_WRAPPER_STANDALONE_FEATURES)) return fake_standalone::Features();
         return nullptr;
     },
     [](const clap_host_t*) {},

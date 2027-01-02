@@ -21,6 +21,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <shellapi.h>
+#include <commctrl.h>
 
 #include <cstdlib>
 #include <cwchar>
@@ -108,6 +109,12 @@ public:
         ReportDpi(); // hosts that give no scale: the monitor's
         SetTimer(m_hwnd, kFrameTimer, kFrameIntervalMs, nullptr);
         HookKeys(true);
+        // the app's own window has "Audio/MIDI Settings" in its menu: it opens the page in here
+        if (m_plugin.Setup() && m_plugin.Setup()->Works())
+        {
+            m_appWindow = GetAncestor(m_hwnd, GA_ROOT);
+            if (m_appWindow && !SetWindowSubclass(m_appWindow, &AppWindowProc, 1, reinterpret_cast<DWORD_PTR>(this))) m_appWindow = nullptr;
+        }
         return true;
     }
 
@@ -167,9 +174,28 @@ private:
         return true;
     }
 
+    static LRESULT CALLBACK AppWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR self)
+    {
+        if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, &AppWindowProc, id);
+        if (msg == WM_SYSCOMMAND && wParam < 0xF000)
+        {
+            wchar_t text[64] = {};
+            GetMenuStringW(GetSystemMenu(hwnd, FALSE), UINT(wParam), text, 64, MF_BYCOMMAND);
+            auto* window = reinterpret_cast<EditorWindowWin32*>(self);
+            if (std::wcsncmp(text, L"Audio/MIDI", 10) == 0 && window->m_ui)
+            {
+                window->m_ui->OpenAudioSettings();
+                return 0;
+            }
+        }
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+
     void Destroy()
     {
         HookKeys(false);
+        if (m_appWindow) RemoveWindowSubclass(m_appWindow, &AppWindowProc, 1);
+        m_appWindow = nullptr;
 #ifdef SCBEATS_ORANGATOR
         m_orangator.Close();
 #endif
@@ -269,12 +295,8 @@ private:
         m_inFrame = true;
 #ifdef SCBEATS_ORANGATOR
         if (m_orangator.Active())
-        {
-            m_plugin.OnMainThread();
-            m_orangator.Tick();
-            m_inFrame = false;
-            return;
-        }
+            m_orangator.Tick(); // it may close with this
+        m_ui->SetOrangator(m_orangator.Pad());
 #endif
         {
             ContextScope scope(m_ctx);
@@ -305,7 +327,18 @@ private:
             m_swapChain->Present(0, 0); // no vsync wait: never block the host's UI thread
             m_ui->RunDeferredActions();
 #ifdef SCBEATS_ORANGATOR
-            if (const int pad = m_ui->TakeOrangatorRequest(); pad >= 0) m_orangator.Open(m_plugin, m_hwnd, pad);
+            if (const int pad = m_ui->TakeOrangatorRequest(); pad >= 0)
+            {
+                m_orangator.Close();
+                m_orangator.Open(m_plugin, m_hwnd, pad);
+                m_orangator.Place(0, 0, 1, 1, false); // until the next frame has its place
+            }
+            else if (m_ui->TakeOrangatorClose()) m_orangator.Close();
+            else if (m_orangator.Active())
+            {
+                const auto& p = m_ui->OrangatorPlace();
+                m_orangator.Place(int(p.x), int(p.y), int(p.w), int(p.h), p.visible);
+            }
 #endif
         }
         m_inFrame = false;
@@ -475,9 +508,6 @@ private:
             return 0;
         case WM_SIZE:
             self->Resize(LOWORD(lParam), HIWORD(lParam));
-#ifdef SCBEATS_ORANGATOR
-            self->m_orangator.Resize(LOWORD(lParam), HIWORD(lParam));
-#endif
             return 0;
         case WM_ERASEBKGND: return 1;
         case 0x02E3: // WM_DPICHANGED_AFTERPARENT: the host's window moved to another monitor
@@ -492,9 +522,6 @@ private:
         case WM_DROPFILES:
         {
             auto drop = reinterpret_cast<HDROP>(wParam);
-#ifdef SCBEATS_ORANGATOR
-            if (self->m_orangator.Active()) { DragFinish(drop); return 0; }
-#endif
             POINT pt{};
             DragQueryPoint(drop, &pt);
             const UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
@@ -522,6 +549,7 @@ private:
     bool m_classRegistered = false;
 
     HWND m_hwnd = nullptr;
+    HWND m_appWindow = nullptr; ///< the standalone app's
     ID3D11Device* m_device = nullptr;
     ID3D11DeviceContext* m_context = nullptr;
     IDXGISwapChain* m_swapChain = nullptr;

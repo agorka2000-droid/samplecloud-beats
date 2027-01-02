@@ -68,6 +68,8 @@ const char* ModeKey(PadMode m)
     }
 }
 
+const char* StopPadKey(StopPad s) { return s == StopPad::All ? "all" : s == StopPad::Group ? "group" : ""; }
+
 const char* SyncKey(SyncMode m)
 {
     switch (m)
@@ -197,6 +199,8 @@ json KitToJson(const KitData& kit, bool forServer)
             o["delay_send"] = Round(std::clamp(p.delaySend, 0.0f, 1.0f), 0.001);
             o["reverb_send"] = Round(std::clamp(p.reverbSend, 0.0f, 1.0f), 0.001);
             if (p.liveStart != LiveStep::Auto) o["live_start"] = LiveStepKey(p.liveStart);
+            if (p.latch) o["latch"] = true;
+            if (p.stop != StopPad::None && !p.HasSound()) o["stop"] = StopPadKey(p.stop);
             pads.push_back(std::move(o));
         }
         banks.push_back({{"pads", std::move(pads)}});
@@ -258,6 +262,8 @@ KitData KitFromJson(const json& j)
             p.delaySend = Num(o, "delay_send", 0, 0, 1);
             p.reverbSend = Num(o, "reverb_send", 0, 0, 1);
             p.liveStart = LiveStepFrom(Str(o, "live_start"), LiveStep::Auto);
+            if (const auto latch = o.find("latch"); latch != o.end() && latch->is_boolean()) p.latch = latch->get<bool>();
+            if (const std::string stop = Str(o, "stop"); !p.HasSound()) p.stop = stop == "all" ? StopPad::All : stop == "group" ? StopPad::Group : StopPad::None;
         }
     }
     return k;
@@ -322,6 +328,7 @@ void SetSound(Pad& pad, const std::string& assetId)
         pad.feel = 1;
     }
     pad.assetId = assetId;
+    pad.stop = StopPad::None;
     pad.start = 0;
     pad.end = 1;
 }

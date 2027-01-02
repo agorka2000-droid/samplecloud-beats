@@ -66,6 +66,8 @@ struct PadLightsSettings
                preset == o.preset;
     }
 };
+/// The SMC-PAD's service port, which the lights open themselves where they can.
+bool IsSmcService(const std::string& portName);
 PadLightsSettings LoadPadLights();
 void SavePadLights(const PadLightsSettings& s);
 
@@ -99,6 +101,7 @@ public:
         int note = -1;
         uint32_t color = 0; ///< 0xRRGGBB
         bool sound = false;
+        bool latch = false; ///< a loop that plays without being held: lit while it does
     };
     using Looks = std::array<Look, 64>;
     enum class State
@@ -126,10 +129,14 @@ public:
     void SetLooks(const Looks& looks);
     Status GetStatus() const;
     std::vector<std::string> Outputs() { return m_io->Outputs(); }
+    /// Plays the chosen effect on the controller, without a hit and without a kit.
+    void Test() { m_tests.fetch_add(1, std::memory_order_relaxed); }
+    /// The ports, what was asked and what came back: for finding out why a controller stays dark.
+    std::string Report();
 
     // ---- audio thread ----
     void Note(int note, int velocity, int channel);
-    /// Sysex that came through the host: on Windows it has the controller's port, which only one can open.
+    /// Sysex that came through the host: on Windows it has the controller's ports, each of which only one can open.
     void Sysex(const uint8_t* data, size_t size);
 
 private:
@@ -143,7 +150,9 @@ private:
     };
 
     void Run();
-    void OpenServiceInput();
+    void OpenInputs(bool all);
+    void Log(const std::string& line);
+    void LogMessage(const std::string& from, const uint8_t* data, size_t size);
     bool Connect(const PadLightsSettings& s);
     void Disconnect(bool quitting);
     /// Hands what came from the controller to the device; waits up to `seconds` for `until`.
@@ -168,8 +177,16 @@ private:
     Looks m_looks{};
     Status m_status;
     bool m_quit = false;
-    std::vector<std::vector<uint8_t>> m_inbox; ///< from a port of our own
-    std::atomic<bool> m_ownInput{false};
+    struct Mail
+    {
+        std::string port;
+        std::vector<uint8_t> bytes;
+    };
+    std::vector<Mail> m_inbox;      ///< from ports of our own
+    std::deque<std::string> m_log;
+    /// The controller answers on a port of our own: the same through the host would count twice.
+    std::atomic<bool> m_ownAnswers{false};
+    std::atomic<uint32_t> m_tests{0};
 
     // the audio thread's queues
     std::array<std::atomic<uint32_t>, 256> m_notes{};
@@ -189,6 +206,16 @@ private:
     uint32_t m_hitSerial = 0;
     std::array<uint32_t, 64> m_seenHits{};
     bool m_fresh = false; ///< the ports opened at the start are still unused
+    std::vector<std::string> m_ownInputs; ///< open now
+    int m_silent = 0;     ///< attempts in a row without an answer
+    bool m_logInput = false;
+    uint32_t m_testSeen = 0;
+    struct TestHit
+    {
+        int cell; ///< in the bank
+        double at;
+    };
+    std::deque<TestHit> m_testHits;
     std::vector<int> m_padOf;  ///< the kit's pad under each cell, -1: none
     std::thread m_thread;
 };

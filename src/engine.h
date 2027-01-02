@@ -180,6 +180,7 @@ private:
         uint64_t serial = 0;
         uint32_t hit = 0; ///< PadDown's number
         bool live = false;     ///< started by the grid
+        bool latched = false;  ///< plays until the pad is hit again
         double anchor = 0;     ///< live: the beat this time round began
         double lenBeats = 0;   ///< live: a loop that repeats on the grid, after so many beats
         float fade = 1, fadeStep = 0; ///< live: taking over from another voice
@@ -202,6 +203,8 @@ private:
     /// The new voice, or nullptr when the pad has nothing to play.
     Voice* Start(int pad, int velocity, uint32_t hit);
     void Untrigger(int pad, uint32_t hit = 0);
+    /// What a stop pad does.
+    void StopFrom(const Pad& p);
     void Release(Voice& v, float seconds);
     /// The voice's filters follow its pad (also while it plays); reset clears their memory.
     void UpdateFilters(Voice& v, const Pad& p, bool reset);

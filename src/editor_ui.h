@@ -47,12 +47,44 @@ public:
         return pad;
     }
 #endif
+#ifdef SCBEATS_ORANGATOR
+    /// Before each frame: the pad Orangator is open for, -1: closed.
+    void SetOrangator(int pad)
+    {
+        if (pad >= 0 && m_orangatorOpen < 0) m_view = View::Pads; // it sits beside the pads
+        m_orangatorOpen = pad;
+    }
+    struct Place
+    {
+        float x = 0, y = 0, w = 0, h = 0;
+        bool visible = false;
+    };
+    /// After the frame: where its window goes.
+    const Place& OrangatorPlace() const { return m_orangatorPlace; }
+    bool TakeOrangatorClose()
+    {
+        const bool close = m_orangatorClose;
+        m_orangatorClose = false;
+        return close;
+    }
+#endif
+    /// The settings window on its page for audio and MIDI (standalone app).
+    void OpenAudioSettings()
+    {
+        m_settingsTab = SettingsTab::Audio;
+        m_settingsOpen = true;
+    }
     /// Files dropped onto the window (UTF-8), at a point in window pixels.
     void OnFilesDropped(const std::vector<std::string>& utf8Paths, float x, float y);
 
 private:
 #ifdef SCBEATS_ORANGATOR
     int m_orangatorPad = -1;
+    int m_orangatorOpen = -1;
+    bool m_orangatorClose = false;
+    bool m_orangatorLarge = false; ///< over the pads too
+    Place m_orangatorPlace;
+    void DrawOrangator(float x, float y, float w, float h);
 #endif
     enum class View
     {
@@ -165,6 +197,11 @@ private:
     void DrawDragOutSettings();
     void DrawMcpSettings();
     void DrawLightsSettings(); ///< the standalone app's
+    void DrawAudioSettings();  ///< the standalone app's
+    void DrawStopControl();
+    double m_stopDrawn = -10; ///< the line that assigns the Stop button was last seen
+    bool m_audioPending = false;
+    double m_audioSeen = -10, m_audioListed = -10;
     std::vector<std::string> m_lightOutputs;
     std::optional<PadLightsSettings> m_savedLights; ///< as in settings.json
     std::string m_dragOutKey;     ///< the file the sound being dragged becomes
@@ -228,7 +265,7 @@ private:
     std::string m_message;
     double m_messageTime = -10;
     int m_mcpPortEdit = 0; ///< the port field while it is typed in
-    enum class SettingsTab { General, Mcp, Help, Lights };
+    enum class SettingsTab { General, Mcp, Help, Lights, Audio };
     bool m_settingsOpen = false; ///< opens the window with the next frame
     SettingsTab m_settingsTab = SettingsTab::General;
     std::string m_mcpNote; ///< what the last button on the MCP page did

@@ -136,8 +136,68 @@ void At(const std::vector<double>& got, const std::vector<double>& want, const s
 }
 } // namespace
 
+/// Loops that a hit starts and the next one stops, and the pads that stop: without Live.
+void TestLatch()
+{
+    Rig t;
+    t.kit.live = false;
+    for (int i = 0; i < 4; ++i)
+    {
+        t.Loop(i, 4, 0.2f);
+        t.kit.pads[size_t(i)].mode = PadMode::Loop;
+        t.kit.pads[size_t(i)].latch = i != 3;
+        t.kit.pads[size_t(i)].choke = i < 2 ? 1 : 0;
+    }
+    t.kit.pads[4].stop = StopPad::Group;
+    t.kit.pads[4].choke = 1;
+    t.kit.pads[5].stop = StopPad::All;
+    t.Publish();
+    double at = 0.1;
+    t.To(at);
+    auto On = [&](int pad) { t.To(at += 0.5); return t.engine.Playhead(pad) >= 0; };
+    auto Tap = [&](int pad) {
+        t.engine.NoteOn(t.kit.pads[size_t(pad)].note, 127);
+        t.To(at += 0.1);
+        t.engine.NoteOff(t.kit.pads[size_t(pad)].note);
+    };
+    Tap(0);
+    at += 9;
+    Check(On(0), "latch: a tap starts the loop, it goes round when let go");
+    Tap(0);
+    Check(!On(0), "latch: the next tap stops it");
+    Tap(0);
+    Tap(1);
+    Check(On(1) && !On(0), "latch: the next loop of a choke group takes over");
+    Tap(2);
+    Tap(4);
+    Check(!On(1) && On(2), "a Stop pad stops its group only");
+    Tap(0);
+    Tap(5);
+    Check(!On(0) && !On(2), "a Stop pad for everything");
+    Tap(3);
+    Check(!On(3), "not latched: it plays while held");
+    Tap(2);
+    t.kit.pads[2].mode = PadMode::OneShot;
+    t.Publish();
+    Tap(2);
+    Check(!On(2), "one that became a one shot while it played can still be stopped");
+    t.engine.PadDown(0, 127, 7);
+    t.To(at += 0.2);
+    t.engine.PadUp(0, 7);
+    Check(!On(0), "a pattern's numbered hit ends as written");
+
+    const auto j = KitToJson(t.kit, false);
+    const KitData back = KitFromJson(j);
+    Check(back.pads[0].latch && !back.pads[3].latch && back.pads[4].stop == StopPad::Group && back.pads[5].stop == StopPad::All && back.pads[6].stop == StopPad::None, "kept in the kit");
+    Check(!j["banks"][0]["pads"][6].contains("latch") && !j["banks"][0]["pads"][6].contains("stop"), "and left out where unused");
+    Pad p = t.kit.pads[5];
+    SetSound(p, "file:x");
+    Check(p.stop == StopPad::None, "a sound put on a Stop pad makes it a pad again");
+}
+
 int main()
 {
+    TestLatch();
     {
         Rig t;
         t.Loop(0, 4, 0.3f);

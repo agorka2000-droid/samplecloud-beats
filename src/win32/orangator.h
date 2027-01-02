@@ -17,7 +17,10 @@ public:
     bool Open(BeatsPlugin& plugin, void* parent, int pad);
     void Close();
     void Stop();
-    void Resize(int width, int height);
+    int Pad() const;
+    void Resize(int width, int height) { Place(0, 0, width, height, true); }
+    /// Where it is in the parent. Hidden while a menu or a window of Beats has to be in front of it.
+    void Place(int x, int y, int width, int height, bool visible);
     void Tick();
     bool RequestApply();
     static AudioPtr Restore(const SoundInfo& source, std::string& error);

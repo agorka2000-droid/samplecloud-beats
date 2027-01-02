@@ -1,12 +1,15 @@
 // The pad lights (pad_lights.h) with stand-ins for the controllers: an SMC-PAD that takes colours only
 // after its whole configuration was read, and a Push 1. Registered with ctest; opens no MIDI port.
 
+#include "beats_plugin.h"
 #include "engine.h"
+#include "fake_standalone.h"
 #include "pad_lights.h"
 
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <set>
 #include <thread>
 
@@ -59,6 +62,9 @@ struct World
     int writes = 0, strange = 0, early = 0, otherInputs = 0;
     std::vector<std::vector<uint8_t>> push;
     std::function<void(const std::vector<uint8_t>&)> throughHost;
+    std::string service = "MIDIOUT2 (SMC-PAD)", answersOn = "MIDIIN2 (SMC-PAD)";
+    std::set<std::string> hostInputs; ///< the host has these ports only
+    bool both = false;                ///< answers come on our port and through the host (macOS)
     std::vector<std::string> names{"SMC-PAD", "MIDIOUT2 (SMC-PAD)", "MIDIOUT3 (SMC-PAD)", "Synth"};
 
     World() { Boot(); }
@@ -93,7 +99,7 @@ public:
     std::vector<std::string> Inputs() override
     {
         if (!m_w.plugged) return {};
-        return {"SMC-PAD", "MIDIIN2 (SMC-PAD)"};
+        return {"SMC-PAD", "MIDIIN2 (SMC-PAD)", "MIDIIN3 (SMC-PAD)"};
     }
     std::vector<std::string> Outputs() override { return m_w.plugged ? m_w.names : std::vector<std::string>{"Synth"}; }
     int OpenOutput(const std::string& name) override
@@ -105,14 +111,14 @@ public:
     bool OpenInput(const std::string& name, Receiver r) override
     {
         if (name != "MIDIIN2 (SMC-PAD)") ++m_w.otherInputs;
-        if (m_w.hostHasInput) return false;
-        m_in = std::move(r);
+        if (m_w.hostHasInput || m_w.hostInputs.count(name)) return false;
+        m_in[name] = std::move(r);
         return true;
     }
     void CloseAll() override
     {
         m_open.clear();
-        m_in = nullptr;
+        m_in.clear();
     }
     bool Send(int o, const uint8_t* d, size_t n) override
     {
@@ -124,7 +130,7 @@ public:
             m_w.push.emplace_back(d, d + n);
             return true;
         }
-        if (name != "MIDIOUT2 (SMC-PAD)" || m_w.deaf) return true;
+        if (name != m_w.service || m_w.deaf) return true;
         uint8_t command = 0;
         std::vector<uint8_t> p;
         if (!smc::Parse(d, n, command, p))
@@ -165,15 +171,16 @@ public:
             }
         }
         const auto m = Pack(as, answer);
-        if (m_in) m_in(m.data(), m.size());
-        else if (m_w.hostHasInput && m_w.throughHost) m_w.throughHost(m);
+        const auto in = m_in.find(m_w.answersOn);
+        if (in != m_in.end()) in->second(m.data(), m.size());
+        if ((in == m_in.end() || m_w.both) && m_w.throughHost) m_w.throughHost(m);
         return true;
     }
 
 private:
     World& m_w;
     std::vector<std::string> m_open;
-    Receiver m_in;
+    std::map<std::string, Receiver> m_in;
 };
 
 std::string Hex(const std::vector<uint8_t>& d)
@@ -211,6 +218,29 @@ int main()
     Check(smc::Packet(0x22, {5, 0, 0, 0, 0, 0, 0, 0}).empty(), "never saves to its flash");
     Check(smc::Packet(0x21, {0, 0, 0, 0, 0}).empty() && smc::Packet(0x22, {5, 0xD9, 0, 0, 0, 3, 0, 0, 1, 2, 3}).empty() && smc::Packet(0x22, {0, 0xD8, 0, 0, 0, 3, 0, 0, 1, 2, 3}).empty(),
           "never erases, nor writes anything but a pad's colour");
+
+    {
+        // the settings window's audio and MIDI page, against an app that only notes what it is asked
+        namespace fake = fake_standalone;
+        StandaloneSetup setup(nullptr, *fake::Features());
+        setup.Refresh();
+        Check(setup.Works() && setup.Outputs().size() == 2 && setup.Outputs()[0].open && setup.MidiInputs().size() == 3, "the app's devices are listed");
+        setup.SetOutput("interface");
+        setup.Refresh();
+        setup.SetFirstChannel(2);
+        setup.SetBuffer(128);
+        Check(fake::g.output == "interface" && fake::g.first == 2 && fake::g.buffer == 128 && fake::g.rate == 48000, "a change keeps the rest");
+        setup.SetMidiInput("MIDIIN3 (SMC-PAD)", false, {"MIDIIN2 (SMC-PAD)"});
+        Check(fake::g.midi == std::set<std::string>{"SMC-PAD", "MIDIIN2 (SMC-PAD)"} && !fake::g.bindAll, "an input off; the one the lights have stays wanted");
+        setup.SetMidiInput("MIDIIN3 (SMC-PAD)", true, {});
+        Check(fake::g.midi.size() == 3 && fake::g.bindAll, "all on: later ones too");
+
+        auto Control = [](std::vector<uint8_t> m) { return BeatsPlugin::ControlOf(m.data(), m.size()); };
+        Check(BeatsPlugin::ControlName(Control({0xB0, 47, 127})) == "CC 47, channel 1" && BeatsPlugin::ControlName(Control({0x99, 36, 90})) == "Note C2, channel 10" &&
+                  BeatsPlugin::ControlName(Control({0xFC, 0, 0})) == "MIDI Stop" && BeatsPlugin::ControlName(Control({0xF0, 0x7F, 0x7F, 6, 1, 0xF7})) == "MMC Stop",
+              "buttons the Stop can have");
+        Check(!Control({0xB0, 47, 0}) && !Control({0x99, 36, 0}) && !Control({0x89, 36, 64}) && !Control({0xF8, 0, 0}) && !Control({0xB0, 123, 1}), "a release or the clock is none");
+    }
 
     std::vector<std::thread> scenarios;
     scenarios.emplace_back([&] {
@@ -291,6 +321,7 @@ int main()
                 }
             });
             Check(Wait([&] { return Connected(lights) && w.At(32).r > 20 && w.At(32).b < 10; }, 6000), "answers through the host: connected");
+            Check(lights.Report().find("through the host") != std::string::npos, "the report says how it answers");
             const int before = w.writes;
             for (int i = 0; i < 10; ++i) lights.Note(36 + i, 127, 9), Sleep(50);
             std::printf("      %d colours in half a second, answers every 10 ms\n", w.writes - before);
@@ -299,6 +330,41 @@ int main()
             host.join();
         }
         Check(w.Memory() == own, "closed without answers: its own colours are back all the same");
+    });
+    for (const bool both : {false, true})
+        scenarios.emplace_back([&, both] {
+            // both: macOS, where the lights and the host hear the same port. Otherwise Windows after a
+            // start with the lights on: they have the second port, and the pad answers on the third
+            World w;
+            w.both = both;
+            if (!both) w.service = "MIDIOUT3 (SMC-PAD)", w.answersOn = "MIDIIN3 (SMC-PAD)", w.hostInputs = {"SMC-PAD", "MIDIIN3 (SMC-PAD)"};
+            const auto own = w.Memory();
+            std::atomic<PadLights*> to{nullptr};
+            w.throughHost = [&](const std::vector<uint8_t>& d) {
+                if (PadLights* l = to) l->Sysex(d.data(), d.size());
+            };
+            {
+                PadLights lights(engine, std::make_unique<FakeMidi>(w), on);
+                to = &lights;
+                lights.SetLooks(PadLights::Looks{});
+                const bool ok = Wait([&] { return Connected(lights) && Sum(w.At(32)) == 0 && Sum(w.At(47)) == 0; }, 6000);
+                Check(ok, std::string(both ? "answers heard twice: " : "answers on a port the host has: ") + lights.GetStatus().text);
+                if (!ok) std::printf("%s", lights.Report().c_str());
+                lights.Test();
+                Check(Wait([&] { return Sum(w.At(32)) > 500; }, 400) && Wait([&] { return Sum(w.At(47)) > 500; }, 1500), "the test shows the effect without a hit or a kit");
+                Check(Wait([&] { return Sum(w.At(32)) + Sum(w.At(47)) + Sum(w.At(42)) + Sum(w.At(37)) == 0; }, 4000), "and ends");
+                lights.Set({});
+                Check(Wait([&] { return w.Memory() == own; }), "its own colours are back");
+                to = nullptr;
+            }
+        });
+    scenarios.emplace_back([&] {
+        // the port it answers on is off in the host
+        World w;
+        w.service = "MIDIOUT3 (SMC-PAD)", w.answersOn = "MIDIIN3 (SMC-PAD)", w.hostInputs = {"SMC-PAD", "MIDIIN2 (SMC-PAD)"};
+        PadLights lights(engine, std::make_unique<FakeMidi>(w), on);
+        const bool ok = Wait([&] { return Connected(lights); }, 16000);
+        Check(ok, "answers on a port nobody has: " + lights.GetStatus().text);
     });
     scenarios.emplace_back([&] {
         World w;

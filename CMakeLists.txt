@@ -22,7 +22,7 @@
 cmake_minimum_required(VERSION 3.21)
 # std::filesystem needs macOS 10.15.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(SampleCloudBeats VERSION 0.3.24 LANGUAGES C CXX)
+project(SampleCloudBeats VERSION 0.3.25 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -99,6 +99,8 @@ set(SCBEATS_SOURCES
     src/offline_render.h
     src/pad_lights.cpp
     src/pad_lights.h
+    src/standalone_setup.cpp
+    src/standalone_setup.h
     src/params.cpp
     src/params.h
     src/pattern.cpp
@@ -136,7 +138,7 @@ target_link_libraries(SampleCloudBeats-impl
     PUBLIC clap clap-wrapper-extensions
     PRIVATE samplecloud::samplecloud scbeats_httplib)
 if(WIN32)
-    target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui ole32 shell32 uuid bcrypt winmm)
+    target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui ole32 shell32 uuid bcrypt winmm comctl32)
     set(SCBEATS_ORANGATOR_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../orangator3/include" CACHE PATH "Optional Orangator SDK include directory")
     set(SCBEATS_ORANGATOR_RUNTIME "" CACHE PATH "Optional directory with orangator.dll and patches to bundle on Windows")
     if(SCBEATS_ORANGATOR_SDK AND EXISTS "${SCBEATS_ORANGATOR_SDK}/orangator/editor.h")

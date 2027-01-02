@@ -45,6 +45,10 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   release, start and end markers on the waveform (they move finer than the mouse, with a close-up
   of the marker while it moves; drag the middle to move the whole part), one shot, mono, gate and
   loop modes, eight choke groups.
+- **Loops without holding:** mode *Loop* plays *On / off* (a hit starts it, the next one stops it) or
+  *While held*. The next loop of a choke group takes over; *Stop*, or a pad made a **Stop pad** in its right-click
+  menu (for everything or for one group), ends them. In the standalone app *Stop* can also have a button of your
+  controller: right-click it, or the settings under **Audio & MIDI**. On sample.cloud/pads such a loop plays while held.
 - **Live: music from loops,** like clips in Ableton Live or on a Launchpad. Switch on *Live* above
   the pads and press a loop: it starts on the next bar, repeats, and stops on a bar when you press
   it again. While the host plays (and *Host* is on) the bars are the song's; otherwise the first loop
@@ -161,7 +165,8 @@ computer keyboard or a MIDI keyboard. Its audio and MIDI devices are in the wind
 With an **M-VAVE SMC-PAD** or an **Ableton Push** connected by USB, the pads show the colours of the kit's
 sounds, loops in Live light up while they play, and every hit makes an effect: Flash, Rings, Cross, Sparks,
 Rainbow or a flash in the sound's colour. Turn it on in the settings (the gear) under **Pad lights**; the MIDI
-output and the controller are found by themselves or chosen there.
+output and the controller are found by themselves or chosen there. **Test** plays the effect without a hit;
+**Copy the report** gives the ports and what the controller answered as text, if it stays dark.
 
 - SMC-PAD: if nothing lights, choose the preset that is active on it. Close MidiSuite. Colours go to the pad's
   working memory only, its saved settings stay as they are; it gets its own colours back when Beats closes.
@@ -174,7 +179,7 @@ The SMC-PAD's protocol was worked out by [spectalive/smc-pad](https://github.com
 
 The Windows release includes the [Orangator 3](https://sample.cloud/orangator) synthesizer (free, not
 open source; Beats also works without it). Select a pad and click **Orangator** next to **Load file**
-or right-click the pad and choose **Orangator**. The editor runs inside Beats. Preview, loop and
+or right-click the pad and choose **Orangator**. The editor runs beside the pads (**Larger** gives it their place too, **Close without a sound** leaves the pad as it was). Preview, loop and
 pause through the host, then use **Send to A01** (the target pad appears in the button) or **Back**
 to discard the edits. Reopen the editor to change an assigned patch. Sending a sound is undoable.
 

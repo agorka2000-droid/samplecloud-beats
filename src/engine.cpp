@@ -278,7 +278,34 @@ double Engine::RateOf(const Voice& v) const
 void Engine::Trigger(int pad, int velocity, uint32_t hit)
 {
     if (pad < 0 || pad >= kPads) return;
+    if (m_current)
+    {
+        const Pad& p = m_current->pads[size_t(pad)];
+        if (p.stop != StopPad::None && !p.HasSound())
+        {
+            m_hits[size_t(pad)].fetch_add(1, std::memory_order_relaxed);
+            return StopFrom(p);
+        }
+        // a latched loop ends with the next hit, whatever its pad was changed to meanwhile
+        bool ended = false;
+        for (auto& v : m_voices)
+            if (!hit && v.active && v.pad == pad && v.latched && !v.live && v.stage != Voice::Stage::Release)
+            {
+                Release(v, std::max(0.01f, p.release));
+                ended = true;
+            }
+        if (ended) return;
+    }
     if (!LiveHit(pad, velocity, hit)) Start(pad, velocity, hit);
+}
+
+void Engine::StopFrom(const Pad& p)
+{
+    if (p.stop == StopPad::All || !p.choke) return AllNotesOff();
+    for (int i = 0; i < kPads; ++i)
+        if (m_current->pads[size_t(i)].choke == p.choke) m_waits[size_t(i)].what = LiveWait::What::None;
+    for (auto& v : m_voices)
+        if (v.active && v.pad >= 0 && m_current->pads[size_t(v.pad)].choke == p.choke) Release(v, 0.02f);
 }
 
 Engine::Voice* Engine::Start(int pad, int velocity, uint32_t hit)
@@ -320,6 +347,7 @@ Engine::Voice* Engine::Start(int pad, int velocity, uint32_t hit)
     v->serial = ++m_serial;
     v->hit = hit;
     v->live = false;
+    v->latched = p.mode == PadMode::Loop && p.latch && !hit; // a numbered hit has its own end
     v->lenBeats = 0;
     v->fade = 1;
     UpdateFilters(*v, p, true);
@@ -330,7 +358,7 @@ void Engine::Untrigger(int pad, uint32_t hit)
 {
     if (!m_current || pad < 0 || pad >= kPads || LiveLetGo(pad)) return;
     for (auto& v : m_voices)
-        if (v.active && v.pad == pad && (!hit || v.hit == hit) && !m_current->pads[size_t(pad)].PlaysToEnd() && v.stage != Voice::Stage::Release)
+        if (v.active && v.pad == pad && !v.latched && (!hit || v.hit == hit) && !m_current->pads[size_t(pad)].PlaysToEnd() && v.stage != Voice::Stage::Release)
             Release(v, m_current->pads[size_t(pad)].release);
 }
 

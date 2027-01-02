@@ -2,10 +2,12 @@
 
 #include "engine.h"
 #include "settings.h"
+#include "plugin_info.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 
 namespace scbeats
@@ -203,12 +205,15 @@ bool IsSmc(const std::string& name)
     const std::string n = Lower(name);
     return Has(n, "smc-pad") || Has(n, "smc pad") || Has(n, "sinco") || Has(n, "m-vave");
 }
+} // namespace
 /// Windows numbers the ports of a device instead of naming them.
 bool IsSmcService(const std::string& name)
 {
     const std::string n = Lower(name);
     return IsSmc(name) && (Has(n, "private") || n.rfind("midiin2", 0) == 0 || n.rfind("midiout2", 0) == 0);
 }
+namespace
+{
 /// The Live and User ports, not the one that leads to the MIDI sockets.
 bool IsPush(const std::string& name)
 {
@@ -261,12 +266,14 @@ namespace
 class SmcPad final : public LightDevice
 {
 public:
-    SmcPad(MidiIo& io, int output, int preset, bool direct)
-        : LightDevice(PadDevice::SmcPad, 4, smc::kPadsPerPreset), m_io(io), m_output(output), m_preset(preset), m_window(direct ? 2 : 4)
+    SmcPad(MidiIo& io, int output, int preset)
+        : LightDevice(PadDevice::SmcPad, 4, smc::kPadsPerPreset), m_io(io), m_output(output), m_preset(preset)
     {
         from = 32; // notes 36-51, where it starts
     }
 
+    /// Its answers come straight here, not with the host's blocks.
+    void Direct() { m_window = 2; }
     bool Ask(const std::vector<uint8_t>& packet) { return !packet.empty() && m_io.Send(m_output, packet.data(), packet.size()); }
 
     void Receive(const uint8_t* data, size_t size, double now) override
@@ -373,7 +380,7 @@ private:
     };
     MidiIo& m_io;
     const int m_output, m_preset;
-    size_t m_window; ///< colours on their way; more when the answers come through the host's blocks
+    size_t m_window = 4; ///< colours on their way; more when the answers come through the host's blocks
     std::deque<Waiting> m_waiting;
     std::vector<uint8_t> m_data;
     double m_heard = 0, m_polled = 0;
@@ -463,7 +470,7 @@ PadLights::PadLights(const Engine& engine, std::unique_ptr<MidiIo> io, const Pad
 {
     if (settings.on && (settings.device == PadDevice::Auto || settings.device == PadDevice::SmcPad))
     {
-        OpenServiceInput();
+        OpenInputs(false);
         m_fresh = true;
     }
     m_thread = std::thread([this] { Run(); });
@@ -518,7 +525,7 @@ void PadLights::Note(int note, int velocity, int channel)
 void PadLights::Sysex(const uint8_t* data, size_t size)
 {
     const uint32_t w = m_sysexWrite.load(std::memory_order_relaxed);
-    if (!data || size < 3 || size > m_sysex[0].bytes.size() || m_ownInput.load(std::memory_order_relaxed)) return;
+    if (!data || size < 3 || size > m_sysex[0].bytes.size() || m_ownAnswers.load(std::memory_order_relaxed)) return;
     if (w - m_sysexRead.load(std::memory_order_acquire) >= m_sysex.size()) return;
     SysexSlot& slot = m_sysex[w % m_sysex.size()];
     std::copy(data, data + size, slot.bytes.begin());
@@ -526,23 +533,56 @@ void PadLights::Sysex(const uint8_t* data, size_t size)
     m_sysexWrite.store(w + 1, std::memory_order_release);
 }
 
-/// The port the SMC-PAD answers on, if it can be had: only that one, as another would take the notes
-/// away from the host.
-void PadLights::OpenServiceInput()
+/// The port the SMC-PAD should answer on, if it can be had: only that one, as another would take the
+/// notes away from the host. all: every port of it that nobody has, when it did not answer so.
+void PadLights::OpenInputs(bool all)
 {
     for (const auto& name : m_io->Inputs())
-        if (IsSmcService(name) && m_io->OpenInput(name, [this](const uint8_t* d, size_t n) {
-                if (d[0] != 0xF0) return;
-                {
-                    std::lock_guard<std::mutex> lock(m_mutex);
-                    if (m_inbox.size() < 256) m_inbox.emplace_back(d, d + n);
-                }
-                m_wake.notify_all();
-            }))
-        {
-            m_ownInput = true;
-            return;
-        }
+    {
+        if (!IsSmc(name) || !(all || IsSmcService(name)) || std::find(m_ownInputs.begin(), m_ownInputs.end(), name) != m_ownInputs.end()) continue;
+        const bool opened = m_io->OpenInput(name, [this, name](const uint8_t* d, size_t n) {
+            if (d[0] != 0xF0) return;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (m_inbox.size() < 256) m_inbox.push_back({name, {d, d + n}});
+            }
+            m_wake.notify_all();
+        });
+        if (opened) m_ownInputs.push_back(name);
+        Log("input " + name + (opened ? ": opened by the lights" : ": the host or another program has it"));
+    }
+}
+
+void PadLights::Log(const std::string& line)
+{
+    char at[24];
+    std::snprintf(at, sizeof(at), "%8.3f  ", Now());
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_log.push_back(at + line);
+    if (m_log.size() > 300) m_log.pop_front();
+}
+
+void PadLights::LogMessage(const std::string& from, const uint8_t* data, size_t size)
+{
+    std::string line = "from " + from + ", " + std::to_string(size) + " bytes:";
+    char hex[4];
+    for (size_t i = 0; i < std::min<size_t>(size, 24); ++i) std::snprintf(hex, sizeof(hex), " %02X", data[i]), line += hex;
+    Log(line + (size > 24 ? " ..." : ""));
+}
+
+std::string PadLights::Report()
+{
+    auto Names = [](const std::vector<std::string>& v) {
+        std::string s;
+        for (const auto& n : v) s += (s.empty() ? "" : " | ") + n;
+        return s.empty() ? std::string("none") : s;
+    };
+    std::string r = "SampleCloud Beats " SCBEATS_VERSION ", pad lights\ninputs:  " + Names(m_io->Inputs()) + "\noutputs: " + Names(m_io->Outputs());
+    std::lock_guard<std::mutex> lock(m_mutex);
+    r += "\nsettings: " + std::string(m_wanted.on ? "on" : "off") + ", output " + (m_wanted.output.empty() ? "by name" : m_wanted.output) + ", " +
+         PadDeviceName(m_wanted.device) + ", preset " + std::to_string(m_wanted.preset + 1) + ", " + PadEffectName(m_wanted.effect) + "\nstatus: " + m_status.text + "\n";
+    for (const auto& line : m_log) r += line + "\n";
+    return r;
 }
 
 template <typename Until>
@@ -551,7 +591,7 @@ bool PadLights::Receive(double seconds, Until until)
     const double end = Now() + seconds;
     for (;;)
     {
-        std::vector<std::vector<uint8_t>> inbox;
+        std::vector<Mail> inbox;
         bool quit;
         {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -559,10 +599,18 @@ bool PadLights::Receive(double seconds, Until until)
             quit = m_quit;
         }
         if (m_device)
-            for (const auto& m : inbox) m_device->Receive(m.data(), m.size(), Now());
+            for (const auto& m : inbox)
+            {
+                uint8_t command;
+                std::vector<uint8_t> data;
+                if (smc::Parse(m.bytes.data(), m.bytes.size(), command, data)) m_ownAnswers = true;
+                if (m_logInput) LogMessage(m.port, m.bytes.data(), m.bytes.size());
+                m_device->Receive(m.bytes.data(), m.bytes.size(), Now());
+            }
         for (uint32_t r = m_sysexRead.load(std::memory_order_relaxed); r != m_sysexWrite.load(std::memory_order_acquire); ++r)
         {
             const SysexSlot& slot = m_sysex[r % m_sysex.size()];
+            if (m_device && m_logInput) LogMessage("the host", slot.bytes.data(), slot.size);
             if (m_device) m_device->Receive(slot.bytes.data(), slot.size, Now());
             m_sysexRead.store(r + 1, std::memory_order_release);
         }
@@ -579,7 +627,8 @@ bool PadLights::Connect(const PadLightsSettings& s)
     if (!m_fresh)
     {
         m_io->CloseAll();
-        m_ownInput = false;
+        m_ownInputs.clear();
+        m_ownAnswers = false;
     }
     m_fresh = false;
     const auto outputs = m_io->Outputs();
@@ -651,15 +700,17 @@ bool PadLights::Connect(const PadLightsSettings& s)
 
     // the SMC-PAD: which of its ports answers, then its whole configuration, which it wants read
     // before it takes colours
-    if (!m_ownInput) OpenServiceInput();
+    OpenInputs(m_silent >= 2);
     bool opened = false;
     SmcPad* pad = nullptr;
     for (const auto& name : ports)
     {
         const int o = m_io->OpenOutput(name);
+        Log("output " + name + (o < 0 ? ": another program has it" : ": asked who it is"));
         if (o < 0) continue;
         opened = true;
-        auto device = std::make_unique<SmcPad>(*m_io, o, s.preset, m_ownInput.load());
+        m_logInput = true;
+        auto device = std::make_unique<SmcPad>(*m_io, o, s.preset);
         pad = device.get();
         m_device = std::move(device);
         if (pad->Ask(smc::Packet(0x11, {})) && Receive(0.8, [&] { return !pad->name.empty(); }))
@@ -670,12 +721,18 @@ bool PadLights::Connect(const PadLightsSettings& s)
         pad = nullptr;
         m_device.reset();
     }
+    m_logInput = false;
     if (!pad)
     {
-        SetStatus(State::Problem, opened ? "The SMC-PAD does not answer. Check that all its MIDI inputs are on in the audio and MIDI settings, and close MidiSuite."
+        if (opened) ++m_silent;
+        Log(opened ? "no answer" : "no output could be opened");
+        SetStatus(State::Problem, opened ? "The SMC-PAD does not answer. Close MidiSuite and other music programs, and plug it in again."
                                          : "Another program uses the SMC-PAD. Close MidiSuite and other music programs.");
         return false;
     }
+    m_silent = 0;
+    if (m_ownAnswers) pad->Direct();
+    Log("answered: " + pad->name + " at " + openName + (m_ownAnswers ? ", directly" : ", through the host"));
     SetStatus(State::Looking, "Reading the SMC-PAD...");
     auto ReadPart = [&](uint8_t region, uint32_t address, uint32_t length, auto done) {
         for (int attempt = 0; attempt < 3; ++attempt)
@@ -690,10 +747,12 @@ bool PadLights::Connect(const PadLightsSettings& s)
     }
     if (!ok)
     {
+        Log("reading stopped at " + std::to_string(pad->config.size()) + (pad->state ? "" : ", no state"));
         m_device.reset();
         SetStatus(State::Problem, "Reading the SMC-PAD failed. Plug it in again.");
         return false;
     }
+    Log("read, ready");
     for (int i = 0; i < smc::kPadsPerPreset; ++i) pad->sent[size_t(i)] = LightDevice::Key(pad->Own(i));
     SetStatus(State::Connected, "Connected: " + pad->name + ", " + openName, kind);
     return true;
@@ -706,7 +765,7 @@ void PadLights::Disconnect(bool quitting)
         // its own colours again, the bank in front first. When the program closes, the host may pass
         // on no more answers: then they go out a few milliseconds apart
         const int cells = int(m_device->sent.size());
-        const double end = Now() + 1.5, wait = quitting && !m_ownInput ? 0.004 : 0.06;
+        const double end = Now() + 1.5, wait = quitting && !m_ownAnswers ? 0.004 : 0.06;
         for (int i = 0; i < cells && Now() < end; ++i)
         {
             const int cell = (m_device->from + i) % cells;
@@ -720,7 +779,9 @@ void PadLights::Disconnect(bool quitting)
         m_device.reset();
     }
     m_io->CloseAll();
-    m_ownInput = false;
+    m_ownInputs.clear();
+    m_ownAnswers = false;
+    m_silent = 0;
 }
 
 void PadLights::MapPads(const Looks& looks)
@@ -762,6 +823,24 @@ void PadLights::TakeHits(const PadLightsSettings& s, double now)
         m_seenHits[p] = hits;
         for (int c = m_device->from; c < m_device->from + m_device->width * m_device->width; ++c)
             if (m_padOf[size_t(c)] == int(p)) AddHit(c, 90, now);
+    }
+    if (const uint32_t tests = m_tests.load(std::memory_order_relaxed); tests != m_testSeen)
+    {
+        // corners and the middle, each with time to be seen
+        m_testSeen = tests;
+        m_testHits.clear();
+        const int row = m_device->width, e = row - 1, m = row / 2;
+        double at = now;
+        for (const int cell : {0, e, e * row + e, e * row, m * row + m, (m - 1) * row + m - 1})
+        {
+            m_testHits.push_back({cell, at});
+            at += std::max(0.25, s.lengthMs * 0.0006);
+        }
+    }
+    while (!m_testHits.empty() && m_testHits.front().at <= now)
+    {
+        AddHit(m_device->from + m_testHits.front().cell, 127, now);
+        m_testHits.pop_front();
     }
     while (!m_hits.empty() && now - m_hits.front().at > s.lengthMs / 1000.0) m_hits.pop_front();
 }
@@ -813,7 +892,9 @@ Rgb PadLights::Colour(const PadLightsSettings& s, const Looks& looks, int cell, 
         case LiveState::Playing: level = 0.7f; break;
         case LiveState::Waiting: level = lit ? 0.5f : 0.04f; break;
         case LiveState::Stopping: level = lit ? 0.7f : 0.16f; break;
-        default: break;
+        default:
+            if (look->latch && m_engine.Playhead(m_padOf[size_t(cell)]) >= 0) level = 0.7f;
+            break;
         }
         c = Blend({}, Led(look->color), level);
     }
@@ -885,7 +966,8 @@ void PadLights::Send(const PadLightsSettings& s, const Looks& looks, double now)
             if (i == bank && best >= 0) break;
             const Rgb c = Colour(s, looks, cell, now);
             const int32_t has = m_device->sent[size_t(cell)];
-            const int d = has == LightDevice::kUnknown ? 1000 : std::abs((has >> 16) - c.r) + std::abs((has >> 8 & 255) - c.g) + std::abs((has & 255) - c.b);
+            int d = has == LightDevice::kUnknown ? 1000 : std::abs((has >> 16) - c.r) + std::abs((has >> 8 & 255) - c.g) + std::abs((has & 255) - c.b);
+            if (d && !(c.r | c.g | c.b)) d = std::max(d, 5); // dark is dark, not nearly
             if (d > change) change = d, best = cell, color = c;
         }
         if (best < 0 || !m_device->Send(best, color, now)) return;
@@ -935,18 +1017,21 @@ void PadLights::Run()
             if (!Connect(s))
             {
                 m_io->CloseAll();
-                m_ownInput = false;
+                m_ownInputs.clear();
+                m_ownAnswers = false;
                 retryAt = Now() + 2;
                 continue;
             }
             for (size_t p = 0; p < m_seenHits.size(); ++p) m_seenHits[p] = m_engine.Hits(int(p));
             m_noteRead = m_noteWrite.load(std::memory_order_acquire);
             m_hits.clear();
+            m_testHits.clear();
+            m_testSeen = m_tests.load(std::memory_order_relaxed);
             looks = newLooks;
             MapPads(looks);
         }
         else if (!std::equal(looks.begin(), looks.end(), newLooks.begin(),
-                             [](const Look& a, const Look& b) { return a.note == b.note && a.color == b.color && a.sound == b.sound; }))
+                             [](const Look& a, const Look& b) { return a.note == b.note && a.color == b.color && a.sound == b.sound && a.latch == b.latch; }))
         {
             looks = newLooks;
             MapPads(looks);
@@ -956,9 +1041,11 @@ void PadLights::Run()
         if (!m_device->Alive(now))
         {
             SetStatus(State::Looking, m_device->error.empty() ? "The connection to the controller was lost. Looking for it..." : m_device->error);
+            Log("lost: " + (m_device->error.empty() ? std::string("no answer any more") : m_device->error));
             m_device.reset();
             m_io->CloseAll();
-            m_ownInput = false;
+            m_ownInputs.clear();
+            m_ownAnswers = false;
             retryAt = Now() + 1;
             continue;
         }
