@@ -366,6 +366,22 @@ int main()
         const bool ok = Wait([&] { return Connected(lights); }, 16000);
         Check(ok, "answers on a port nobody has: " + lights.GetStatus().text);
     });
+    for (const bool same : {true, false})
+        scenarios.emplace_back([&, same] {
+            // its configuration does not say which notes the pads play: nonsense, or others than they do
+            World w;
+            for (int i = 0; i < 128; ++i) w.memory[size_t(smc::kPads + i * smc::kRecord + 1)] = same ? 0 : uint8_t((68 + i) % 128 | (i < 60 ? 0 : 128));
+            const std::string what = same ? "no notes in its configuration: " : "other notes than in its configuration: ";
+            PadLights lights(engine, std::make_unique<FakeMidi>(w), on);
+            lights.SetLooks(Kit());
+            const bool ok = Wait([&] { return Connected(lights); });
+            Check(ok, what + lights.GetStatus().text);
+            Sleep(300);
+            lights.Note(37, 127, 0);
+            Check(Wait([&] { return Sum(w.At(33)) > 500; }, 400), what + "a hit lights the pad in its place");
+            Check(Wait([&] { return w.At(32).r > 20 && w.At(32).b < 10 && Sum(w.At(33)) < 110; }, 2000), what + "and the sounds' colours are there");
+            Check(lights.Report().find("note 37, channel 1: pad 2") != std::string::npos, what + "the report has the note");
+        });
     scenarios.emplace_back([&] {
         World w;
         w.outputBusy = true;

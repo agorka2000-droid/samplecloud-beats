@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 #include <cstdlib>
 
 namespace scbeats
@@ -336,19 +337,49 @@ public:
         return now - m_heard < 2.5;
     }
 
-    int NoteOf(int cell) const override { return config[RecordOf(cell) + 1]; }
+    /// As its configuration says, or in order from 4 (36 on the first pad of the bank it starts with).
+    int NoteOf(int cell) const override { return inOrder ? 4 + cell : config[RecordOf(cell) + 1]; }
+
+    /// After reading: a bank whose pads have no notes of their own says nothing about them.
+    void CheckNotes()
+    {
+        std::array<bool, 256> seen{};
+        for (int i = from; i < from + 16; ++i)
+        {
+            bool& s = seen[size_t(NoteOf(i)) & 255];
+            if (s || NoteOf(i) > 127) inOrder = true;
+            s = true;
+            if (inOrder) break;
+        }
+    }
+    std::string NotesText() const
+    {
+        std::string s = inOrder ? "notes in order, its own say: " : "notes: ";
+        for (int i = from; i < from + 16; ++i) s += std::to_string(config[RecordOf(i) + 1]) + " ";
+        char hex[4];
+        s += "| first pad:";
+        for (int i = 0; i < smc::kRecord; ++i) std::snprintf(hex, sizeof hex, " %02X", config[RecordOf(from) + size_t(i)]), s += hex;
+        return s;
+    }
 
     int CellOf(int note, int channel) override
     {
         const int here = LightDevice::CellOf(note, channel);
-        if (here >= 0 || channel != 9) return here; // its pads play on channel 10
+        if (here >= 0) return here;
+        bool known = false;
         for (int i = 0; i < smc::kPadsPerPreset; ++i)
             if (NoteOf(i) == note)
             {
+                known = true;
+                if (channel != 9 && channel != config[RecordOf(i)]) continue; // another keyboard's
                 from = i / 16 * 16;
                 return i;
             }
-        return -1;
+        if (known) return -1;
+        // none of its pads should play this note, and yet: the pad in its place then, and when the
+        // note fits the bank in order, all of them so
+        if (note >= 4 + from && note < 4 + from + 16) inOrder = true;
+        return from + ((note - 36) % 16 + 16) % 16;
     }
 
     Rgb Own(int cell) const override
@@ -370,6 +401,7 @@ public:
 
     std::vector<uint8_t> config; ///< as read, in order
     bool state = false;
+    bool inOrder = false; ///< the notes it plays are not those of its configuration
 
 private:
     size_t RecordOf(int cell) const { return size_t(m_preset * smc::kPreset + smc::kPads + cell * smc::kRecord); }
@@ -752,7 +784,9 @@ bool PadLights::Connect(const PadLightsSettings& s)
         SetStatus(State::Problem, "Reading the SMC-PAD failed. Plug it in again.");
         return false;
     }
-    Log("read, ready");
+    pad->CheckNotes();
+    Log("read, ready; " + pad->NotesText());
+    m_notesLogged = 0;
     for (int i = 0; i < smc::kPadsPerPreset; ++i) pad->sent[size_t(i)] = LightDevice::Key(pad->Own(i));
     SetStatus(State::Connected, "Connected: " + pad->name + ", " + openName, kind);
     return true;
@@ -813,7 +847,11 @@ void PadLights::TakeHits(const PadLightsSettings& s, double now)
     for (; m_noteRead != w; ++m_noteRead)
     {
         const uint32_t n = m_notes[m_noteRead % m_notes.size()].load(std::memory_order_relaxed);
-        AddHit(m_device->CellOf(int(n & 127), int(n >> 16)), int(n >> 8 & 127), now);
+        const int first = m_device->NoteOf(m_device->from), cell = m_device->CellOf(int(n & 127), int(n >> 16));
+        if (m_device->NoteOf(m_device->from) != first) m_remap = true; // another bank, or other notes than it said
+        if (m_notesLogged++ < 60)
+            Log("note " + std::to_string(n & 127) + ", channel " + std::to_string((n >> 16) + 1) + ": " + (cell < 0 ? "none of its pads" : "pad " + std::to_string(cell - m_device->from + 1)));
+        AddHit(cell, int(n >> 8 & 127), now);
     }
     // pads played in the window, from the keyboard, or started by Live
     for (size_t p = 0; p < m_seenHits.size(); ++p)
@@ -1050,6 +1088,7 @@ void PadLights::Run()
             continue;
         }
         TakeHits(s, now);
+        if (std::exchange(m_remap, false)) MapPads(looks);
         Send(s, looks, now);
         // nothing moves faster than this on a pad
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

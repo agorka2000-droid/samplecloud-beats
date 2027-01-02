@@ -216,6 +216,8 @@ private:
         double at;
     };
     std::deque<TestHit> m_testHits;
+    bool m_remap = false;
+    int m_notesLogged = 0;
     std::vector<int> m_padOf;  ///< the kit's pad under each cell, -1: none
     std::thread m_thread;
 };
