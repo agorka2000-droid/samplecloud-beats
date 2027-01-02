@@ -1,6 +1,6 @@
 // scbeats_test_host: loads the built SampleCloud Beats .clap like a DAW would, without a DAW.
 //
-//   scbeats_test_host <plugin.clap> [--out folder] [--gui seconds [--live] [--screenshot gui.bmp]]
+//   scbeats_test_host <plugin.clap> [--out folder] [--gui seconds [--live] [--standalone] [--screenshot gui.bmp]]
 //
 // It writes two test sounds (a kick and a one-bar loop at 100 BPM) into the folder, puts them on
 // pads through the plugin's CLAP state (like a saved project), plays notes offline and checks:
@@ -14,6 +14,7 @@
 #include "params.h"
 
 #include <clap/clap.h>
+#include <clapwrapper/standalone_features.h>
 
 #include <algorithm>
 #include <atomic>
@@ -101,6 +102,7 @@ const clap_host_params kHostParams = {
     [](const clap_host_t*) {},
 };
 const clap_host_state kHostState = {[](const clap_host_t*) {}};
+bool g_standalone = false; // says it is the standalone app, for what only that one shows
 const clap_host kHost = {
     CLAP_VERSION_INIT,
     nullptr,
@@ -111,6 +113,8 @@ const clap_host kHost = {
     [](const clap_host_t*, const char* id) -> const void* {
         if (!std::strcmp(id, CLAP_EXT_PARAMS)) return &kHostParams;
         if (!std::strcmp(id, CLAP_EXT_STATE)) return &kHostState;
+        static const clap_wrapper_standalone_features kNothing{};
+        if (g_standalone && !std::strcmp(id, CLAP_WRAPPER_STANDALONE_FEATURES)) return &kNothing;
         return nullptr;
     },
     [](const clap_host_t*) {},
@@ -411,7 +415,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::printf("usage: scbeats_test_host <plugin.clap> [--out folder] [--gui seconds [--live] [--screenshot gui.bmp]]\n");
+        std::printf("usage: scbeats_test_host <plugin.clap> [--out folder] [--gui seconds [--live] [--standalone] [--screenshot gui.bmp]]\n");
         return 2;
     }
     const fs::path pluginPath = fs::u8path(argv[1]);
@@ -425,6 +429,7 @@ int main(int argc, char** argv)
         if (a == "--out" && i + 1 < argc) outDir = fs::u8path(argv[++i]);
         else if (a == "--gui" && i + 1 < argc) guiSeconds = std::atof(argv[++i]);
         else if (a == "--live") guiLive = true;
+        else if (a == "--standalone") g_standalone = true;
         else if (a == "--screenshot" && i + 1 < argc) screenshot = argv[++i];
     }
     fs::create_directories(outDir);

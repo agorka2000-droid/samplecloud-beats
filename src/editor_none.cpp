@@ -3,6 +3,7 @@
 
 #include "editor_platform.h"
 #include "editor_window.h"
+#include "midi_io.h"
 
 #include <cstdlib>
 #include <string>
@@ -13,6 +14,8 @@ namespace scbeats
 const char* EditorWindow::PlatformApi() { return nullptr; }
 bool EditorWindow::UsesPhysicalPixels() { return true; }
 std::unique_ptr<EditorWindow> EditorWindow::Create(BeatsPlugin&, uint32_t, uint32_t, double) { return nullptr; }
+
+std::unique_ptr<MidiIo> MakeMidiIo() { return nullptr; }
 
 namespace platform
 {

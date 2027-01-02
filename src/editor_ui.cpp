@@ -232,8 +232,8 @@ EditorUi::EditorUi(BeatsPlugin& plugin, void* nativeWindow) : m_plugin(plugin), 
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strcmp(view, "favorites") == 0) m_filters.mine = 2;
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "settings", 8) == 0)
     {
-        m_settingsOpen = true; // settings:1 the assistants, settings:2 help
-        if (view[8] == ':') m_settingsTab = SettingsTab(std::clamp(std::atoi(view + 9), 0, 2));
+        m_settingsOpen = true; // settings:1 the assistants, settings:2 help, settings:3 the pad lights
+        if (view[8] == ':') m_settingsTab = SettingsTab(std::clamp(std::atoi(view + 9), 0, m_plugin.Lights() ? 3 : 2));
     }
     if (const char* view = std::getenv("SCBEATS_EDITOR_VIEW"); view && std::strncmp(view, "filter", 6) == 0)
     {
@@ -555,15 +555,7 @@ std::string EditorUi::PadName(int pad) const
 
 std::string EditorUi::SoundTitle(const Pad& p) const
 {
-    if (!p.HasSound()) return {};
-    if (const SoundInfo* s = m_plugin.Info(p.assetId); s && !s->title.empty()) return s->title;
-    if (p.IsLocalFile())
-    {
-        std::string name = p.assetId.substr(5);
-        const size_t slash = name.find_last_of("/\\");
-        return slash == std::string::npos ? name : name.substr(slash + 1);
-    }
-    return p.assetId;
+    return m_plugin.PadTitle(p);
 }
 
 const std::vector<float>& EditorUi::Peaks(const std::string& assetId)
@@ -1621,13 +1613,7 @@ void EditorUi::DrawPad(int pad, float x, float y, float size)
     const bool selected = pad == m_plugin.SelectedPad();
     const bool local = p.IsLocalFile();
     // the colour of what it plays (kick red, hats blue, ...), as on the site; 0: none known
-    uint32_t typeColor = 0;
-    if (p.HasSound())
-    {
-        static const std::vector<std::string> kNoPaths;
-        const SoundInfo* info = m_plugin.Info(p.assetId);
-        typeColor = PadTypeColor(PadTypeOf(info ? info->instrumentPaths : kNoPaths, SoundTitle(p)));
-    }
+    const uint32_t typeColor = m_plugin.PadColor(pad);
 
     // the rubber pad
     ImGui::SetCursorScreenPos(ImVec2(x, y));
@@ -3980,8 +3966,17 @@ void EditorUi::DrawSettings()
     ImGui::PushFont(m_fontSettings);
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float inner = ImGui::GetContentRegionAvail().x, tabH = PX(36);
-    static const char* const kTabs[] = {"General", "AI assistants (MCP)", "Help"};
-    if (const int tab = Segmented("settings-tabs", kTabs, 3, int(m_settingsTab), at.x, at.y, inner, tabH, m_fontRegular); tab >= 0) m_settingsTab = SettingsTab(tab);
+    static const char* const kTabs[] = {"General", "AI assistants (MCP)", "Help", "Pad lights"};
+    std::vector<SettingsTab> pages{SettingsTab::General, SettingsTab::Mcp, SettingsTab::Help};
+    if (m_plugin.Lights()) pages.insert(pages.begin() + 1, SettingsTab::Lights);
+    const char* names[4] = {};
+    int current = 0;
+    for (size_t i = 0; i < pages.size(); ++i)
+    {
+        names[i] = kTabs[int(pages[i])];
+        if (pages[i] == m_settingsTab) current = int(i);
+    }
+    if (const int tab = Segmented("settings-tabs", names, int(pages.size()), current, at.x, at.y, inner, tabH, m_fontRegular); tab >= 0) m_settingsTab = pages[size_t(tab)];
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + tabH + PX(12)));
     const float buttonH = ImGui::GetFontSize() + PX(kDialogPadY) * 2, footer = buttonH + PX(12);
     // a page of its own each, with its own scroll position
@@ -3992,6 +3987,7 @@ void EditorUi::DrawSettings()
     case SettingsTab::General: DrawGeneralSettings(); break;
     case SettingsTab::Mcp: DrawMcpSettings(); break;
     case SettingsTab::Help: DrawHelp(); break;
+    case SettingsTab::Lights: DrawLightsSettings(); break;
     }
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
@@ -4022,6 +4018,87 @@ void EditorUi::DrawGeneralSettings()
     }
     ImGui::Spacing();
     DrawDragOutSettings();
+}
+
+void EditorUi::DrawLightsSettings()
+{
+    PadLights* lights = m_plugin.Lights();
+    if (!lights) return;
+    PadLightsSettings s = lights->Settings();
+    const PadLightsSettings before = s;
+    const PadLights::Status status = lights->GetStatus();
+    ImGui::TextWrapped("The pads of your controller light up in the colours of the sounds, with an effect at every hit. "
+                       "For M-VAVE SMC-PAD and Ableton Push, connected by USB.");
+    ImGui::Spacing();
+    ImGui::Checkbox("Light the controller's pads", &s.on);
+    if (s.on && status.state != PadLights::State::Off)
+    {
+        if (status.state == PadLights::State::Connected) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.49f, 0.86f, 0.56f, 1));
+        else if (status.state == PadLights::State::Problem) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.65f, 0.45f, 1));
+        else ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", status.text.c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::Spacing();
+    ImGui::BeginDisabled(!s.on);
+    const float labels = PX(150), fields = PX(330);
+    auto Label = [&](const char* text) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(text);
+        ImGui::SameLine(labels);
+        ImGui::SetNextItemWidth(fields);
+    };
+    Label("MIDI output");
+    if (ImGui::BeginCombo("##lights-output", s.output.empty() ? "Found by name" : s.output.c_str()))
+    {
+        if (ImGui::IsWindowAppearing()) m_lightOutputs = lights->Outputs();
+        if (ImGui::Selectable("Found by name", s.output.empty())) s.output.clear();
+        for (const auto& name : m_lightOutputs)
+            if (ImGui::Selectable(name.c_str(), name == s.output)) s.output = name;
+        ImGui::EndCombo();
+    }
+    Label("Controller");
+    if (ImGui::BeginCombo("##lights-device", PadDeviceName(s.device)))
+    {
+        for (int i = 0; i < kPadDevices; ++i)
+            if (ImGui::Selectable(PadDeviceName(PadDevice(i)), i == int(s.device))) s.device = PadDevice(i);
+        ImGui::EndCombo();
+    }
+    if (s.device == PadDevice::SmcPad || status.device == PadDevice::SmcPad)
+    {
+        Label("SMC-PAD preset");
+        if (ImGui::BeginCombo("##lights-preset", std::to_string(s.preset + 1).c_str()))
+        {
+            for (int i = 0; i < 8; ++i)
+                if (ImGui::Selectable(std::to_string(i + 1).c_str(), i == s.preset)) s.preset = i;
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("The one chosen on the SMC-PAD with SHIFT and pads 1-8. The lights show in this preset only.");
+    }
+    Label("Effect at a hit");
+    if (ImGui::BeginCombo("##lights-effect", PadEffectName(s.effect)))
+    {
+        for (int i = 0; i < kPadEffects; ++i)
+            if (ImGui::Selectable(PadEffectName(PadEffect(i)), i == int(s.effect))) s.effect = PadEffect(i);
+        ImGui::EndCombo();
+    }
+    Label("Length");
+    ImGui::SliderInt("##lights-length", &s.lengthMs, 150, 1500, "%d ms", ImGuiSliderFlags_AlwaysClamp);
+    const bool dragging = ImGui::IsItemActive();
+    ImGui::Checkbox("Show the sounds' colours between hits", &s.sounds);
+    ImGui::EndDisabled();
+    if (s.on && (s.device == PadDevice::SmcPad || status.device == PadDevice::SmcPad))
+    {
+        ImGui::Spacing();
+        ImGui::TextDisabled("The SMC-PAD gets its own colours back when you turn this off or close Beats. Nothing is saved on it.");
+    }
+    if (!(s == before)) lights->Set(s);
+    if (!m_savedLights) m_savedLights = before;
+    if (!dragging && !(*m_savedLights == s))
+    {
+        m_savedLights = s;
+        SavePadLights(s);
+    }
 }
 
 void EditorUi::DrawHelp()

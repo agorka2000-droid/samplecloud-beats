@@ -156,6 +156,20 @@ The **standalone app** is the same instrument in a window of its own, played wit
 computer keyboard or a MIDI keyboard. Its audio and MIDI devices are in the window menu on Windows
 (right-click the title bar) and in the app menu on macOS.
 
+### Lights on a controller's pads (standalone app)
+
+With an **M-VAVE SMC-PAD** or an **Ableton Push** connected by USB, the pads show the colours of the kit's
+sounds, loops in Live light up while they play, and every hit makes an effect: Flash, Rings, Cross, Sparks,
+Rainbow or a flash in the sound's colour. Turn it on in the settings (the gear) under **Pad lights**; the MIDI
+output and the controller are found by themselves or chosen there.
+
+- SMC-PAD: if nothing lights, choose the preset that is active on it. Close MidiSuite. Colours go to the pad's
+  working memory only, its saved settings stay as they are; it gets its own colours back when Beats closes.
+- Push: close Ableton Live. The Push support follows its published protocol and was not tried on the hardware yet.
+
+The SMC-PAD's protocol was worked out by [spectalive/smc-pad](https://github.com/spectalive/smc-pad) and
+[fedepaj/open-smc-pad](https://github.com/fedepaj/open-smc-pad).
+
 ## Orangator, a synth for the pads (Windows)
 
 The Windows release includes the [Orangator 3](https://sample.cloud/orangator) synthesizer (free, not
@@ -292,6 +306,7 @@ On Linux the plugin builds and plays with the host's generic parameter view: the
 | `src/kit.*` | the site's kit format |
 | `src/cloud_session.*` | sign-in, search, downloads, previews, kits (background threads) |
 | `src/pattern.*`, `src/offline_render.*` | the site's step pattern; rendering it with an engine of its own |
+| `src/pad_lights.*`, `src/midi_io.h` | lights on a controller's pads; the MIDI ports for them (WinMM, CoreMIDI) |
 | `src/mcp/` | the MCP server, its tools, the sound analysis |
 | `src/audio_file.*` | WAV, AIFF, FLAC, MP3 and Ogg decoding |
 | `src/editor_ui.*` | the editor (Dear ImGui, the same on every platform) |

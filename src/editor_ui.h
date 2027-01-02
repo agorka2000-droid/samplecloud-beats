@@ -6,12 +6,14 @@
 
 #include "cloud_session.h"
 #include "kit.h"
+#include "pad_lights.h"
 
 #include <clap/clap.h>
 
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -162,6 +164,9 @@ private:
     std::string DragOutStatus(const CloudSession::View& v, const std::string& key, bool* ready) const;
     void DrawDragOutSettings();
     void DrawMcpSettings();
+    void DrawLightsSettings(); ///< the standalone app's
+    std::vector<std::string> m_lightOutputs;
+    std::optional<PadLightsSettings> m_savedLights; ///< as in settings.json
     std::string m_dragOutKey;     ///< the file the sound being dragged becomes
     std::string m_dragOutPath;    ///< ready, the pointer left the window: dragged out after the frame
     bool m_draggingOut = false;   ///< the system's drag runs
@@ -223,7 +228,7 @@ private:
     std::string m_message;
     double m_messageTime = -10;
     int m_mcpPortEdit = 0; ///< the port field while it is typed in
-    enum class SettingsTab { General, Mcp, Help };
+    enum class SettingsTab { General, Mcp, Help, Lights };
     bool m_settingsOpen = false; ///< opens the window with the next frame
     SettingsTab m_settingsTab = SettingsTab::General;
     std::string m_mcpNote; ///< what the last button on the MCP page did

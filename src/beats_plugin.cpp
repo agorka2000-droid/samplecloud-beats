@@ -8,6 +8,8 @@
 #include "settings.h"
 #include "loop_render.h"
 
+#include <clapwrapper/standalone_features.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -270,6 +272,7 @@ BeatsPlugin::BeatsPlugin(const clap_host* host) : m_host(host)
 BeatsPlugin::~BeatsPlugin()
 {
     McpHub::Instance().Unregister(this); // its renders end, its calls get an answer
+    m_lights.reset();
     m_editor.reset();
     m_renderJobs.Stop();
     m_cloud.reset(); // stops its threads
@@ -294,6 +297,9 @@ bool BeatsPlugin::Init()
         m_hostGui = static_cast<const clap_host_gui*>(m_host->get_extension(m_host, CLAP_EXT_GUI));
     }
     m_uiZoom = LoadUiZoom();
+    // the pad lights are the standalone app's: in a DAW the controller belongs to the DAW
+    if (m_host && m_host->get_extension && m_host->get_extension(m_host, CLAP_WRAPPER_STANDALONE_FEATURES))
+        if (auto io = MakeMidiIo()) m_lights = std::make_unique<PadLights>(m_engine, std::move(io), LoadPadLights());
     Rebuild();
     McpHub::Instance().Register(this, [this] { m_hostRequests.RequestCallback(); });
     return true;
@@ -364,7 +370,10 @@ void BeatsPlugin::HandleEvent(const clap_event_header* ev)
     case CLAP_EVENT_NOTE_ON:
     {
         const auto* n = reinterpret_cast<const clap_event_note*>(ev);
-        if (n->key >= 0 && n->key < 128) m_engine.NoteOn(n->key, std::max(1, int(std::lround(n->velocity * 127.0))));
+        if (n->key < 0 || n->key >= 128) break;
+        const int velocity = std::max(1, int(std::lround(n->velocity * 127.0)));
+        if (m_lights) m_lights->Note(n->key, velocity, n->channel);
+        m_engine.NoteOn(n->key, velocity);
         break;
     }
     case CLAP_EVENT_NOTE_OFF:
@@ -384,11 +393,20 @@ void BeatsPlugin::HandleEvent(const clap_event_header* ev)
         const auto* m = reinterpret_cast<const clap_event_midi*>(ev);
         const uint8_t status = m->data[0] & 0xF0;
         if (status == 0x90)
+        {
+            if (m_lights && m->data[2]) m_lights->Note(m->data[1] & 0x7F, m->data[2] & 0x7F, m->data[0] & 0x0F);
             m_engine.NoteOn(m->data[1] & 0x7F, m->data[2] & 0x7F); // velocity 0 = note off
+        }
         else if (status == 0x80)
             m_engine.NoteOff(m->data[1] & 0x7F);
         else if (status == 0xB0 && (m->data[1] == 120 || m->data[1] == 123))
             m_engine.AllNotesOff();
+        break;
+    }
+    case CLAP_EVENT_MIDI_SYSEX:
+    {
+        const auto* x = reinterpret_cast<const clap_event_midi_sysex*>(ev);
+        if (m_lights) m_lights->Sysex(x->buffer, x->size);
         break;
     }
     case CLAP_EVENT_PARAM_VALUE:
@@ -873,8 +891,41 @@ void BeatsPlugin::RequestSounds()
     }
 }
 
+std::string BeatsPlugin::PadTitle(const Pad& p) const
+{
+    if (!p.HasSound()) return {};
+    if (const SoundInfo* s = Info(p.assetId); s && !s->title.empty()) return s->title;
+    if (!p.IsLocalFile()) return p.assetId;
+    const std::string name = p.assetId.substr(5);
+    const size_t slash = name.find_last_of("/\\");
+    return slash == std::string::npos ? name : name.substr(slash + 1);
+}
+
+uint32_t BeatsPlugin::PadColor(int pad) const
+{
+    const Pad& p = m_kit.pads[size_t(pad)];
+    if (!p.HasSound()) return 0;
+    static const std::vector<std::string> kNoPaths;
+    const SoundInfo* info = Info(p.assetId);
+    return PadTypeColor(PadTypeOf(info ? info->instrumentPaths : kNoPaths, PadTitle(p)));
+}
+
+void BeatsPlugin::UpdateLights()
+{
+    if (!m_lights) return;
+    PadLights::Looks looks;
+    for (int i = 0; i < kPads; ++i)
+    {
+        const Pad& p = m_kit.pads[size_t(i)];
+        const uint32_t color = PadColor(i);
+        looks[size_t(i)] = {p.note, color ? color : 0x4fb3ffu, p.HasSound()};
+    }
+    m_lights->SetLooks(looks);
+}
+
 void BeatsPlugin::Rebuild()
 {
+    UpdateLights();
     // the sounds come through the cloud session; a plugin scan (no sounds) never starts it
     if (std::any_of(m_kit.pads.begin(), m_kit.pads.end(), [](const Pad& p) { return p.HasSound(); })) Cloud();
     RequestSounds();

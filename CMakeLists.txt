@@ -13,6 +13,7 @@
 #   scbeats_kit_test        site kits kept and played, Loop Mixer fits (ctest)
 #   scbeats_kit_file_test   opening .json files as kits (ctest)
 #   scbeats_live_test       pads on the grid: starts, repeats, stops (ctest)
+#   scbeats_lights_test     the pad lights, with a stand-in for the SMC-PAD (ctest)
 #   scbeats_mcp_test        the MCP server and its tools over HTTP, without sample.cloud (ctest)
 #
 # Windows and macOS have the editor; Linux builds without one. On macOS build a universal binary with
@@ -21,7 +22,7 @@
 cmake_minimum_required(VERSION 3.21)
 # std::filesystem needs macOS 10.15.
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Minimum macOS version")
-project(SampleCloudBeats VERSION 0.3.23 LANGUAGES C CXX)
+project(SampleCloudBeats VERSION 0.3.24 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -93,8 +94,11 @@ set(SCBEATS_SOURCES
     src/mcp/mcp_server.h
     src/mcp/sound_analysis.cpp
     src/mcp/sound_analysis.h
+    src/midi_io.h
     src/offline_render.cpp
     src/offline_render.h
+    src/pad_lights.cpp
+    src/pad_lights.h
     src/params.cpp
     src/params.h
     src/pattern.cpp
@@ -117,9 +121,9 @@ if(WIN32 OR APPLE)
         ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_files.cpp)
 endif()
 if(WIN32)
-    list(APPEND SCBEATS_SOURCES src/win32/editor_platform_win32.cpp src/win32/editor_window_win32.cpp)
+    list(APPEND SCBEATS_SOURCES src/win32/editor_platform_win32.cpp src/win32/editor_window_win32.cpp src/win32/midi_io_win32.cpp)
 elseif(APPLE)
-    list(APPEND SCBEATS_SOURCES src/mac/editor_platform_mac.mm src/mac/editor_window_mac.mm)
+    list(APPEND SCBEATS_SOURCES src/mac/editor_platform_mac.mm src/mac/editor_window_mac.mm src/mac/midi_io_mac.cpp)
 else()
     # Linux: no editor window yet (the UI itself is portable ImGui).
     message(STATUS "SampleCloud Beats: building without a GUI on this platform")
@@ -132,7 +136,7 @@ target_link_libraries(SampleCloudBeats-impl
     PUBLIC clap clap-wrapper-extensions
     PRIVATE samplecloud::samplecloud scbeats_httplib)
 if(WIN32)
-    target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui ole32 shell32 uuid bcrypt)
+    target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui ole32 shell32 uuid bcrypt winmm)
     set(SCBEATS_ORANGATOR_SDK "${CMAKE_CURRENT_SOURCE_DIR}/../orangator3/include" CACHE PATH "Optional Orangator SDK include directory")
     set(SCBEATS_ORANGATOR_RUNTIME "" CACHE PATH "Optional directory with orangator.dll and patches to bundle on Windows")
     if(SCBEATS_ORANGATOR_SDK AND EXISTS "${SCBEATS_ORANGATOR_SDK}/orangator/editor.h")
@@ -145,7 +149,7 @@ if(WIN32)
 elseif(APPLE)
     find_package(Threads REQUIRED)
     target_link_libraries(SampleCloudBeats-impl PRIVATE scbeats_imgui Threads::Threads
-        "-framework Cocoa" "-framework Metal" "-framework QuartzCore")
+        "-framework Cocoa" "-framework CoreMIDI" "-framework Metal" "-framework QuartzCore")
     target_compile_options(SampleCloudBeats-impl PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     # Objective-C class names are process-wide: suffix them with the version (editor_window_mac.mm).
     target_compile_definitions(SampleCloudBeats-impl PRIVATE SCBEATS_OBJC_SUFFIX=_${SCBEATS_OBJC_SUFFIX})
@@ -233,7 +237,7 @@ option(SCBEATS_BUILD_TESTS "Build scbeats_test_host and register the ctest" ON)
 if(SCBEATS_BUILD_TESTS)
     enable_testing()
     add_executable(scbeats_test_host tools/scbeats_test_host.cpp)
-    target_link_libraries(scbeats_test_host PRIVATE clap)
+    target_link_libraries(scbeats_test_host PRIVATE clap clap-wrapper-extensions)
     target_include_directories(scbeats_test_host PRIVATE src) # params.h: the parameter ids
     if(WIN32)
         target_link_libraries(scbeats_test_host PRIVATE shell32)
@@ -294,6 +298,15 @@ if(SCBEATS_BUILD_TESTS)
     set_target_properties(scbeats_live_test PROPERTIES FOLDER tools)
     add_test(NAME scbeats_live COMMAND scbeats_live_test)
     set_tests_properties(scbeats_live PROPERTIES ENVIRONMENT "SAMPLECLOUD_API=http://127.0.0.1:1")
+
+    add_executable(scbeats_lights_test tools/scbeats_lights_test.cpp)
+    target_link_libraries(scbeats_lights_test PRIVATE SampleCloudBeats-impl samplecloud::samplecloud)
+    target_include_directories(scbeats_lights_test PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    if(WIN32)
+        target_compile_definitions(scbeats_lights_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    set_target_properties(scbeats_lights_test PROPERTIES FOLDER tools)
+    add_test(NAME scbeats_lights COMMAND scbeats_lights_test)
 
     add_executable(scbeats_mcp_test tools/scbeats_mcp_test.cpp)
     target_link_libraries(scbeats_mcp_test PRIVATE SampleCloudBeats-impl samplecloud::samplecloud scbeats_httplib)

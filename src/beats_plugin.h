@@ -11,6 +11,7 @@
 #include "cloud_session.h"
 #include "engine.h"
 #include "kit.h"
+#include "pad_lights.h"
 #include "params.h"
 
 #include <clap/clap.h>
@@ -143,6 +144,13 @@ public:
     uint64_t KitGeneration() const { return m_kitGeneration; }
     void AssignOrangator(int pad, AudioPtr audio, SoundInfo sound);
 
+    /// The colour of what a pad plays (kick red, hats blue, ...), as on the site: 0xRRGGBB, 0 when not known.
+    uint32_t PadColor(int pad) const;
+    /// What the pad is called: the sound's title or the file's name; empty without a sound.
+    std::string PadTitle(const Pad& p) const;
+    /// Lights on the controller's pads; nullptr outside the standalone app.
+    PadLights* Lights() const { return m_lights.get(); }
+
     // status line
     const std::string& Status() const { return m_status; }
     void SetStatus(const std::string& s) { m_status = s; }
@@ -245,6 +253,8 @@ private:
     Engine m_engine;
     std::unique_ptr<CloudSession> m_cloud;
     std::unique_ptr<EditorWindow> m_editor;
+    std::unique_ptr<PadLights> m_lights; ///< set in Init, before any audio
+    void UpdateLights();
     const clap_host_gui* m_hostGui = nullptr;
     double m_hostScale = 0;   ///< from the host's set_scale; 0 if it gave none
     double m_systemScale = 1; ///< the window's monitor (Windows)
