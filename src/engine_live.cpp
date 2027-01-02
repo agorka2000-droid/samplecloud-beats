@@ -228,7 +228,8 @@ void Engine::LiveRepeat(Voice& v)
     const Pad& p = m_current->pads[pad];
     const AudioPtr& buf = m_current->play[pad];
     v.anchor += v.lenBeats;
-    if (!p.HasSound() || !buf || !buf->Frames()) return Release(v, 0.01f);
+    // nothing there, or no loop any more (cut to a piece, taken off the grid): this was its last time round
+    if (!p.HasSound() || !buf || !buf->Frames() || !m_current->liveLoop[pad]) return Release(v, 0.01f);
     const double frames = double(buf->Frames());
     const double a = std::min(p.start, p.end) * frames, b = std::max(p.start, p.end) * frames;
     if (b - a < 0.002 * buf->sampleRate) return Release(v, 0.01f);
@@ -296,7 +297,9 @@ void Engine::LiveShow()
     {
         const double at = m_liveNext - m_liveOrigin;
         inBar = float(at - std::floor(at / m_liveBar) * m_liveBar);
+        m_liveBarNumber.store(int(std::floor(at / m_liveBar)) + 1, std::memory_order_relaxed);
     }
+    m_liveBarBeats.store(float(m_liveBar), std::memory_order_relaxed);
     m_liveInBar.store(inBar, std::memory_order_relaxed);
 }
 

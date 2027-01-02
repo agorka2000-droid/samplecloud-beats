@@ -784,6 +784,7 @@ json McpHub::GetKit(Entry& e, const json& args)
             {"volume", Round(b.ParamValue(kParamVolume), 3)},
             {"live", b.Kit().live},
             {"live_start", LiveStepKey(b.Kit().liveStart)},
+            {"key", b.Kit().key},
             {"pads", pads},
             {"pattern", PatternSummary(KitPattern(b.Kit()))}};
 }
@@ -876,7 +877,7 @@ json McpHub::NewKit(Entry& e, const json& args)
 
 json McpHub::EditKit(Entry& e, const json& args)
 {
-    CheckKeys(args, {"title", "visibility", "bpm", "follow_host", "volume", "live", "live_start"});
+    CheckKeys(args, {"title", "visibility", "bpm", "follow_host", "volume", "live", "live_start", "key"});
     BeatsPlugin& b = *e.plugin;
     const std::string title = ArgString(args, "title"), visibility = ArgString(args, "visibility");
     if (title.size() > 200) Fail("\"title\" is at most 200 characters");
@@ -884,11 +885,14 @@ json McpHub::EditKit(Entry& e, const json& args)
     const double bpm = ArgNumber(args, "bpm", 0, kMinBpm, kMaxBpm), volume = ArgNumber(args, "volume", 0, 0, 1);
     const bool follow = ArgFlag(args, "follow_host", false), live = ArgFlag(args, "live", false);
     if (const json* step = Arg(args, "live_start")) OneOf(*step, "live_start", kKitSteps);
+    if (const json* key = Arg(args, "key"))
+        if (MusicalKey k; !key->is_string() || (!key->get<std::string>().empty() && !ParseKey(key->get<std::string>(), k))) Fail("\"key\" is a key like Em, F# or Bb, or \"\" for none");
     if (!title.empty()) b.SetKitTitle(title);
     if (!visibility.empty()) SetVisibility(b, visibility);
     if (Arg(args, "bpm")) b.SetKitBpm(bpm);
     if (Arg(args, "follow_host")) b.SetFollowHost(follow);
     if (Arg(args, "live")) b.SetLive(live);
+    if (const json* key = Arg(args, "key")) b.SetKitKey(key->get<std::string>());
     if (const json* step = Arg(args, "live_start")) b.SetLiveStart(LiveStepFrom(step->get<std::string>(), LiveStep::Bar1));
     if (Arg(args, "volume"))
     {
@@ -898,7 +902,7 @@ json McpHub::EditKit(Entry& e, const json& args)
     }
     json out = {{"title", b.Meta().title}, {"visibility", b.Meta().visibility}, {"kit_bpm", b.KitBpm()}, {"follow_host", b.FollowHost()},
                 {"playing_at", Round(b.EffectiveBpm(), 2)}, {"volume", Round(b.ParamValue(kParamVolume), 3)}, {"live", b.Kit().live},
-                {"live_start", LiveStepKey(b.Kit().liveStart)}, {"unsaved_changes", b.Dirty()}};
+                {"live_start", LiveStepKey(b.Kit().liveStart)}, {"key", b.Kit().key}, {"unsaved_changes", b.Dirty()}};
     if (Arg(args, "bpm") && std::fabs(b.EffectiveBpm() - b.KitBpm()) > 0.05) out["note"] = "loops follow the host's tempo now: follow_host: false makes them follow the kit's";
     return out;
 }
@@ -1151,9 +1155,9 @@ void McpHub::SetPads(Entry& e, const json& args, Reply reply)
                 else if (key == "sync") OneOf(*it, "sync", kSyncs);
                 else if (key == "live_start") OneOf(*it, "live_start", kPadSteps);
                 else if (key == "stop") OneOf(*it, "stop", kStops);
-                else if (key == "latch")
+                else if (key == "latch" || key == "auto_key")
                 {
-                    if (!it->is_boolean()) Fail("\"latch\" is true or false");
+                    if (!it->is_boolean()) Fail("\"" + key + "\" is true or false");
                 }
                 else
                 {
@@ -1572,7 +1576,14 @@ void McpHub::RunRender(Entry& e, const json& args, RenderPlan plan, Reply reply)
         json silent = json::array();
         for (int p : pads)
         {
-            const Pad& pad = plan.job.kit.pads[size_t(p)];
+            Pad& pad = plan.job.kit.pads[size_t(p)];
+            // in the kit's key; whether Live stretches it stays out of a render
+            if (const SoundInfo* s = b.Info(pad.assetId); AutoKeyWorks(plan.job.kit, p, s))
+            {
+                KitData still = plan.job.kit;
+                still.live = false;
+                pad = PadAsPlayed(still, p, s);
+            }
             if (AudioPtr a = pad.HasSound() ? b.Sound(pad.assetId) : nullptr)
             {
                 plan.job.sounds[pad.assetId] = a;
@@ -1774,7 +1785,8 @@ json McpHub::Tools()
                               "follow_host": {"type": "boolean", "description": "loops follow the DAW's tempo instead of the kit's"},
                               "volume": {"type": "number", "minimum": 0, "maximum": 1},
                               "live": {"type": "boolean", "description": "the user plays loops as clips: a press starts one on the grid, it repeats until pressed again. Renders are not affected"},
-                              "live_start": {"type": "string", "enum": ["1/8", "1/4", "1/2", "1", "2", "4", "8"], "description": "live: loops start and stop on every 1/8, 1/4, 1/2 note, or 1, 2, 4, 8 bars"}})J",
+                              "live_start": {"type": "string", "enum": ["1/8", "1/4", "1/2", "1", "2", "4", "8"], "description": "live: loops start and stop on every 1/8, 1/4, 1/2 note, or 1, 2, 4, 8 bars"},
+                              "key": {"type": "string", "description": "the kit's key, like Em or F#; empty: none. Pads with auto_key are tuned to it"}})J",
                          none, false));
     tools.push_back(tool("save_kit", "Save the kit",
                          "Saves on sample.cloud: over the user's own kit when it is one (it keeps its visibility: a public one changes for everyone), else, or "
@@ -1844,6 +1856,7 @@ json McpHub::Tools()
                               "release": {"type": "number", "minimum": 0, "maximum": 10},
                               "mode": {"type": "string", "enum": ["oneshot", "mono", "gate", "loop"], "description": "oneshot: to the end, hits overlap; mono: to the end, a new hit cuts the last; gate: while held; loop: repeats while held"},
                               "stop": {"type": "string", "enum": ["none", "all", "group"], "description": "a pad without a sound that stops everything, or the pads of its choke group"},
+                              "auto_key": {"type": "boolean", "description": "tunes the pad to the kit's key instead of by tune, when the sound's key is known; a loop that follows the tempo keeps its length"},
                               "latch": {"type": "boolean", "description": "mode loop: a hit starts it and the next one stops it, without holding"},
                               "choke": {"type": "integer", "minimum": 0, "maximum": 16, "description": "pads of one group cut each other off (open and closed hat); 0 none"},
                               "velocity": {"type": "number", "minimum": 0, "maximum": 1, "description": "how much the level follows the velocity of a hit; not a hit's velocity"},

@@ -49,6 +49,12 @@ MIT-licensed example for anyone who wants to put the catalog into their own samp
   *While held*. The next loop of a choke group takes over; *Stop*, or a pad made a **Stop pad** in its right-click
   menu (for everything or for one group), ends them. In the standalone app *Stop* can also have a button of your
   controller: right-click it, or the settings under **Audio & MIDI**. On sample.cloud/pads such a loop plays while held.
+- **Bars:** a sound of known tempo has faint lines at its bars on the waveform. With *Alt* held the markers keep to
+  them, so one bar is cut out of four in two drags; the length in bars is beside the tempo, and the line on a playing
+  pad has a segment for each. In *Live* a piece cut out of a loop plays once, unless the pad's mode is *Loop*.
+- **One key:** the heading under the *Tune* knob has the key the pad sounds in, tuning included. A click on it is
+  *Auto*: the pad is tuned to the kit's key, set beside the tempo, where *Tune all pads to it* does it for the whole kit
+  but the drums. A loop that follows the tempo keeps its length. sample.cloud/pads does not know this yet.
 - **Live: music from loops,** like clips in Ableton Live or on a Launchpad. Switch on *Live* above
   the pads and press a loop: it starts on the next bar, repeats, and stops on a bar when you press
   it again. While the host plays (and *Host* is on) the bars are the song's; otherwise the first loop

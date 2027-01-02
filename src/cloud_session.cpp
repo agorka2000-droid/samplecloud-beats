@@ -479,6 +479,22 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
         // hit or note, so the list shows different sounds
         q.webAudioOnly = true;
         q.extra = {{"components", "representatives"}, {"variants", "one"}};
+        // the site tags a full mix with every instrument in it: leave those out
+        if (!filters.instrument.empty() && !filters.mixes)
+        {
+            const std::string own = filters.instrument.substr(0, filters.instrument.find('/'));
+            if (filters.sampleType == "loop")
+            {
+                std::string others;
+                Read([&](const View& v) {
+                    for (const auto& t : v.instrumentTerms)
+                        if (t.depth == 0 && OtherInstrument(own, t.value)) others += (others.empty() ? "" : ",") + t.value;
+                });
+                if (!others.empty()) q.extra.push_back({"exclude_instrument", others});
+            }
+            else if (filters.sampleType.empty() && own != "drums")
+                q.extra.push_back({"exclude_attribute", "drums:with"}); // single sounds have second tags of their own
+        }
         q.limit = 50;
         q.cursor = cursor;
         auto page = m_client->SearchAssets(q);
@@ -492,6 +508,7 @@ void CloudSession::Search(const SearchFilters& filters, bool more)
                 return;
             }
             if (!more) v.results.clear();
+            for (auto& a : page->items) a.bpm = LoopTempo(a.title, a.sampleType, a.bpm, a.durationMs);
             for (auto& a : page->items)
                 if (filters.mine != 1 || !v.disliked.count(a.id)) v.results.push_back(std::move(a)); // without the disliked
             v.hasMore = page->hasMore && !page->nextCursor.empty();
@@ -625,6 +642,12 @@ void CloudSession::ClearMarkError()
     Update([](View& v) { v.markError.clear(); });
 }
 
+/// Whether a loop tagged with both is a mix. Electric basses are tagged as guitars as well.
+bool CloudSession::OtherInstrument(const std::string& own, const std::string& other)
+{
+    return other != own && !(own == "bass" && other == "guitar");
+}
+
 /// The user's favorites as a search: the API has no such filter, so the sounds are fetched one by
 /// one (and kept), and the words, type and facets are matched here. The cursor is an index.
 void CloudSession::SearchFavorites(const SearchFilters& filters, bool more, const std::string& cursor)
@@ -655,6 +678,12 @@ void CloudSession::SearchFavorites(const SearchFilters& filters, bool more, cons
             if (!Has(a.title, w) && !(a.pack && Has(a.pack->title, w)) && !Has(a.publisherName, w) && !AnyHas(a.tags, w) &&
                 !AnyHas(a.instruments, w) && !AnyHas(a.genres, w) && !AnyHas(a.moods, w))
                 return false;
+        if (!inst.empty() && !filters.mixes && a.sampleType == "loop")
+        {
+            const std::string own = filters.instrument.substr(0, filters.instrument.find('/'));
+            for (const auto& path : a.instruments)
+                if (OtherInstrument(own, path.substr(0, path.find('/')))) return false;
+        }
         if (!inst.empty() && !AnyHas(a.instruments, inst) && !AnyHas(a.tags, inst)) return false;
         if (!genre.empty() && !AnyHas(a.genres, genre) && !AnyHas(a.tags, genre)) return false;
         if (!character.empty() && !AnyHas(a.moods, character) && !AnyHas(a.tags, character)) return false;
@@ -742,7 +771,7 @@ void CloudSession::RequestSound(const std::string& assetId, const SoundInfo& inf
             {
                 Result r{Result::Type::Info};
                 r.assetId = assetId;
-                r.info.bpm = a->bpm;
+                r.info.bpm = LoopTempo(a->title, a->sampleType, a->bpm, a->durationMs);
                 r.info.key = a->key;
                 Post(std::move(r));
             }
@@ -1492,7 +1521,7 @@ SoundInfo CloudSession::InfoFrom(const sc::Asset& a)
     s.packTitle = a.pack ? a.pack->title : std::string();
     s.publisher = a.publisherName;
     s.sampleType = a.sampleType;
-    s.bpm = a.bpm;
+    s.bpm = LoopTempo(a.title, a.sampleType, a.bpm, a.durationMs);
     s.key = a.key;
     s.durationMs = a.durationMs;
     s.sizeBytes = a.downloadSizeBytes;

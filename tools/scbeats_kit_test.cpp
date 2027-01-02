@@ -126,6 +126,39 @@ int main(int argc, char** argv)
         return 0;
     }
 
+    {
+        MusicalKey a, b;
+        Check(ParseKey("Em", a) && a.tonic == 4 && a.minor && ParseKey("Bb", b) && b.tonic == 10 && !b.minor, "keys are read");
+        Check(!ParseKey("", a) && !ParseKey("H", a) && !ParseKey("Cdim", a) && ParseKey("F# minor", a) && KeyName(a) == "F#m", "only keys");
+        auto semis = [](const char* from, const char* to) {
+            MusicalKey f, t;
+            ParseKey(from, f), ParseKey(to, t);
+            return SemitonesToKey(f, t);
+        };
+        Check(semis("Am", "C") == 0 && semis("Em", "Am") == 5 && semis("Am", "Em") == -5 && semis("C", "F#") == 6 && semis("Bm", "C") == -2, "the nearest way to a key");
+        KitData k = EmptyKit();
+        SoundInfo loop, hit;
+        loop.sampleType = "loop", loop.bpm = 100, loop.key = "Am";
+        hit.sampleType = "one_shot", hit.key = "C";
+        k.pads[0].assetId = k.pads[1].assetId = "ast_01MAX9CKF4F8NR2P00D92VR90N";
+        k.pads[0].sync = SyncMode::Slice, k.pads[0].tune = 3;
+        Check(PadKey(k, 0, &loop, 100) == "Cm", "the key with the tuning");
+        k.pads[0].autoKey = k.pads[1].autoKey = true;
+        Check(PadAsPlayed(k, 0, &loop).tune == 3, "Auto without a key of the kit: as tuned");
+        k.key = "Bm";
+        const Pad l = PadAsPlayed(k, 0, &loop), h = PadAsPlayed(k, 1, &hit);
+        Check(l.sync == SyncMode::Stretch && l.shift == 2 && l.tune == 0 && PadKey(k, 0, &loop, 100) == "Bm", "Auto: a loop is transposed at its length");
+        Check(h.sync == SyncMode::Off && h.tune == 2 && PadKey(k, 1, &hit, 100) == "D", "Auto: a single sound is tuned");
+        const KitData again = KitFromJson(KitToJson(k, false));
+        Check(again.key == "Bm" && again.pads[0].autoKey && !again.pads[2].autoKey, "the key and Auto are kept");
+        k.pads[0].autoKey = false, k.pads[0].tune = 0, k.pads[0].sync = SyncMode::Pitch;
+        Check(PadKey(k, 0, &loop, 200) == "Am" && PadKey(k, 0, &loop, 103).empty(), "pitch sync moves the key too");
+        Check(LoopTempo("Salsa piano montuno, 100 BPM", "loop", 82, 9600) == 100, "a tempo that gives no whole bars: the title's");
+        Check(SnapToBar(0.3f, 0.25, 0, 1) == 0.25f && SnapToBar(0.9f, 0.25, 0, 1) == 1 && SnapToBar(0.6f, 0.25, 0, 0.45f) == 0.25f, "markers keep to the bar lines, within their bounds");
+        Check(SnapToBar(0.97f, 0.249, 0, 1) == 1 && SnapToBar(0.3f, 0.2, 0.31f, 0.39f) == 0.3f && SnapToBar(0.3f, 0, 0, 1) == 0.3f, "the end is a line; without one nothing moves");
+        Check(LoopTempo("Attack loop 75 bpm", "loop", 140, 27430) == 140 && LoopTempo("Loop 100 BPM", "loop", 50, 9600) == 50 && LoopTempo("Loop", "loop", 82, 9600) == 82, "else the catalog's");
+    }
+
     const json site = SiteKit();
     const KitData kit = KitFromJson(site);
     const Pad& a1 = kit.At(0, 0);

@@ -129,6 +129,10 @@ public:
     // Live: loops on the song's grid, or on each other's (part of the kit)
     void SetLive(bool on);
     void SetLiveStart(LiveStep step);
+    /// "Em"; empty: none. Pads on Auto follow it.
+    void SetKitKey(const std::string& key);
+    /// Auto on every pad whose sound has a key, but the drums. How many are on it now.
+    int TuneAllToKey();
     /// What the pad waits for now; Off: it plays at once.
     LiveStep LiveStepOfPad(int pad) const;
 

@@ -160,6 +160,9 @@ public:
     float LiveLeft(int pad) const { return m_liveLeft[size_t(pad)].load(std::memory_order_relaxed); }
     /// Live: beats since the last bar line, -1 while nothing runs.
     float LiveInBar() const { return m_liveInBar.load(std::memory_order_relaxed); }
+    /// Live: the bar it is in, from 1 (the song's, or since the first loop), and the beats of a bar.
+    int LiveBar() const { return m_liveBarNumber.load(std::memory_order_relaxed); }
+    float LiveBarBeats() const { return m_liveBarBeats.load(std::memory_order_relaxed); }
     float PeakL() { return m_peak[0].exchange(0, std::memory_order_relaxed); }
     float PeakR() { return m_peak[1].exchange(0, std::memory_order_relaxed); }
     FxSlot& Slot(int s) { return m_slots[size_t(s)]; }
@@ -287,6 +290,8 @@ private:
     std::array<std::atomic<LiveState>, kPads> m_liveState{};
     std::array<std::atomic<float>, kPads> m_liveLeft{};
     std::atomic<float> m_liveInBar{-1};
+    std::atomic<int> m_liveBarNumber{0};
+    std::atomic<float> m_liveBarBeats{4};
     std::atomic<uint32_t> m_lastNote{0};
     std::atomic<uint32_t> m_auditionStarted{0};
     std::atomic<bool> m_auditionSounding{false};

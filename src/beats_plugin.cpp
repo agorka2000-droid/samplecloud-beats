@@ -84,7 +84,7 @@ bool SamePad(const Pad& a, const Pad& b)
            a.decay == b.decay && a.sustain == b.sustain && a.release == b.release && a.mode == b.mode && a.choke == b.choke &&
            a.velocity == b.velocity && a.start == b.start && a.end == b.end && a.sync == b.sync && a.shift == b.shift && a.feel == b.feel && a.hpHz == b.hpHz && a.hpQ == b.hpQ &&
            a.lpHz == b.lpHz && a.lpQ == b.lpQ && a.delaySend == b.delaySend && a.reverbSend == b.reverbSend &&
-           a.liveStart == b.liveStart && a.latch == b.latch && a.stop == b.stop;
+           a.liveStart == b.liveStart && a.latch == b.latch && a.autoKey == b.autoKey && a.stop == b.stop;
 }
 
 double ClampParam(clap_id id, double v)
@@ -678,6 +678,43 @@ void BeatsPlugin::SetLiveStart(LiveStep step)
     Rebuild();
 }
 
+void BeatsPlugin::SetKitKey(const std::string& key)
+{
+    MusicalKey k;
+    const std::string name = ParseKey(key, k) ? KeyName(k) : std::string();
+    if (name == m_kit.key) return;
+    RecordUndo("key", false);
+    m_kit.key = name;
+    MarkDirty();
+    Rebuild();
+}
+
+int BeatsPlugin::TuneAllToKey()
+{
+    std::vector<int> pads;
+    for (int i = 0; i < kPads; ++i)
+    {
+        const Pad& p = m_kit.pads[size_t(i)];
+        const SoundInfo* s = p.HasSound() ? Info(p.assetId) : nullptr;
+        MusicalKey k;
+        if (!s || !ParseKey(s->key, k)) continue;
+        switch (PadTypeOf(s->instrumentPaths, s->title))
+        {
+        case PadType::Kick:
+        case PadType::Snare:
+        case PadType::Clap:
+        case PadType::Hat:
+        case PadType::Cymbal:
+        case PadType::Perc: continue;
+        default: pads.push_back(i);
+        }
+    }
+    ChangeKit("auto_key", [&](KitData& kit) {
+        for (const int i : pads) kit.pads[size_t(i)].autoKey = true;
+    });
+    return int(pads.size());
+}
+
 LiveStep BeatsPlugin::LiveStepOfPad(int pad) const { return LiveStepOf(m_kit, pad, Info(m_kit.pads[size_t(pad)].assetId)); }
 
 void BeatsPlugin::PreviewPad(int pad)
@@ -782,7 +819,9 @@ void BeatsPlugin::StepHistory(bool redo)
         if (!SamePad(m_kit.pads[size_t(i)], step.kit.pads[size_t(i)]) && (changed < 0 || (changed / kPadsPerBank != m_bank && i / kPadsPerBank == m_bank)))
             changed = i;
     std::string what;
-    if (changed >= 0)
+    if (step.key == "auto_key")
+        what = "the tuning to the key";
+    else if (changed >= 0)
     {
         char name[8];
         std::snprintf(name, sizeof name, "%c%02d", 'A' + changed / kPadsPerBank, changed % kPadsPerBank + 1);
@@ -794,6 +833,8 @@ void BeatsPlugin::StepHistory(bool redo)
         what = "the tempo";
     else if (step.key == "volume")
         what = "the master volume";
+    else if (step.key == "key")
+        what = "the key";
     else if (step.key == "pattern")
         what = "the pattern";
     else if (step.key == "live")
@@ -1007,13 +1048,11 @@ void BeatsPlugin::Rebuild()
     std::vector<Job> jobs;
     for (int i = 0; i < kPads; ++i)
     {
-        Pad p = m_kit.pads[size_t(i)];
-        const SoundInfo* info = Info(p.assetId);
+        const SoundInfo* info = Info(m_kit.pads[size_t(i)].assetId);
+        const Pad p = PadAsPlayed(m_kit, i, info);
         const double soundBpm = info ? info->bpm : 0;
         const LiveStep step = LiveStepOf(m_kit, i, info);
         const bool loop = step != LiveStep::Off && IsLoopPad(p, info);
-        if (p.sync != SyncMode::Stretch) p.shift = 0; // one that only Live stretches keeps its key, as on the site
-        p.sync = LiveSync(m_kit, i, info);
         prog->pads[size_t(i)] = p;
         prog->liveStep[size_t(i)] = step;
         prog->liveLoop[size_t(i)] = loop;
@@ -1173,9 +1212,9 @@ void BeatsPlugin::OnMainThread()
                             si.packTitle = s->packTitle;
                             si.publisher = s->publisher;
                             si.sampleType = s->sampleType;
-                            si.bpm = s->bpm;
                             si.key = s->key;
                             si.durationMs = s->durationMs;
+                            si.bpm = LoopTempo(s->title, s->sampleType, s->bpm, s->durationMs);
                             si.sizeBytes = s->sizeBytes;
                             si.audioUrl = s->audioUrl;
                             si.previewUrl = s->previewUrl;

@@ -137,6 +137,27 @@ void At(const std::vector<double>& got, const std::vector<double>& want, const s
 } // namespace
 
 /// Loops that a hit starts and the next one stops, and the pads that stop: without Live.
+/// A loop hit near the end of one that plays waits for that one's next time round, not for a bar more.
+void TestJoin()
+{
+    Rig t;
+    t.Loop(0, 16, 0.2f);
+    t.Loop(1, 16, 0.5f);
+    t.Publish();
+    t.To(1);
+    t.engine.NoteOn(t.kit.pads[0].note, 127);
+    t.To(1 + 15.4);
+    Check(t.engine.LiveBar() == 4 && std::fabs(t.engine.LiveInBar() - 3.4f) < 0.1f, "the time shown: bar 4, in its last beat");
+    t.engine.NoteOn(t.kit.pads[1].note, 127);
+    t.To(1 + 15.5);
+    Check(t.engine.Live(1) == LiveState::Waiting && t.engine.LiveLeft(1) < 0.7f, "a loop hit at the end of a four bar one waits for the rest of it only");
+    t.To(1 + 20);
+    const auto at = t.Clicks(0.4f);
+    Check(at.size() == 1 && std::fabs(at[0] - 17) < 0.004, "and begins where that one begins again: " + Text(at));
+    // with the tempo a catalog had for a 100 BPM loop it was 13 beats, off every bar
+    Check(LiveLoopBeats(9.6, 82) == 13 && LiveLoopBeats(9.6, LoopTempo("Salsa piano montuno, 100 BPM", "loop", 82, 9600)) == 16, "a wrong tempo in the catalog does not take it off the bars");
+}
+
 void TestLatch()
 {
     Rig t;
@@ -197,6 +218,7 @@ void TestLatch()
 
 int main()
 {
+    TestJoin();
     TestLatch();
     {
         Rig t;
@@ -441,6 +463,11 @@ int main()
         k.pads[0].assetId = "ast_1";
         Check(LiveStepOf(k, 0, &loop) == LiveStep::Bar4 && LiveStepOf(k, 0, nullptr) == LiveStep::Off, "auto: loops wait, other sounds do not");
         Check(LiveSync(k, 0, &loop) == SyncMode::Stretch && LiveSync(k, 0, nullptr) == SyncMode::Off, "a loop on the grid is fitted to the tempo");
+        k.pads[0].end = 0.125f;
+        Check(LiveStepOf(k, 0, &loop) == LiveStep::Off && LiveSync(k, 0, &loop) == SyncMode::Off, "a piece of a loop is a hit: at once, once, at its own speed");
+        k.pads[0].mode = PadMode::Loop;
+        Check(LiveStepOf(k, 0, &loop) == LiveStep::Bar4, "unless its mode is Loop");
+        k.pads[0].mode = PadMode::OneShot, k.pads[0].end = 1;
         k.live = false;
         Check(LiveStepOf(k, 17, &loop) == LiveStep::Off && LiveSync(k, 0, &loop) == SyncMode::Off, "nothing of it without Live");
     }

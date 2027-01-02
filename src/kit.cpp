@@ -112,6 +112,7 @@ LiveStep LiveStepFrom(const std::string& key, LiveStep def)
 bool IsLoopPad(const Pad& p, const SoundInfo* info)
 {
     if (p.mode == PadMode::Loop) return true;
+    if (std::fabs(p.end - p.start) < 0.98f) return false;
     return p.HasSound() && info && (info->sampleType == "loop" || (p.IsLocalFile() && info->bpm > 0));
 }
 
@@ -128,6 +129,116 @@ SyncMode LiveSync(const KitData& kit, int pad, const SoundInfo* info)
     const Pad& p = kit.pads[size_t(pad)];
     if (p.sync != SyncMode::Off || LiveStepOf(kit, pad, info) == LiveStep::Off || !IsLoopPad(p, info)) return p.sync;
     return SyncMode::Stretch;
+}
+
+bool ParseKey(const std::string& text, MusicalKey& out)
+{
+    static constexpr int kNotes[] = {9, 11, 0, 2, 4, 5, 7}; // A..G
+    if (text.empty()) return false;
+    const char n = char(std::toupper(static_cast<unsigned char>(text[0])));
+    if (n < 'A' || n > 'G') return false;
+    int tonic = kNotes[n - 'A'];
+    size_t at = 1;
+    if (at < text.size() && (text[at] == '#' || text[at] == 'b')) tonic += text[at++] == '#' ? 1 : 11;
+    while (at < text.size() && (text[at] == ' ' || text[at] == '_')) ++at;
+    std::string scale = text.substr(at);
+    if (scale != "M")
+        for (char& c : scale) c = char(std::tolower(static_cast<unsigned char>(c)));
+    const bool minor = scale == "m" || scale == "min" || scale == "minor";
+    if (!minor && !scale.empty() && scale != "M" && scale != "maj" && scale != "major") return false;
+    out = {tonic % 12, minor};
+    return true;
+}
+
+std::string KeyName(const MusicalKey& key)
+{
+    static const char* const kMajor[] = {"C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+    static const char* const kMinor[] = {"Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm"};
+    return (key.minor ? kMinor : kMajor)[((key.tonic % 12) + 12) % 12];
+}
+
+int SemitonesToKey(const MusicalKey& from, const MusicalKey& to)
+{
+    const auto major = [](const MusicalKey& k) { return k.tonic + (k.minor ? 3 : 0); };
+    const int up = ((major(to) - major(from)) % 12 + 12) % 12;
+    return up > 6 ? up - 12 : up;
+}
+
+bool AutoKeyWorks(const KitData& kit, int pad, const SoundInfo* info)
+{
+    MusicalKey k;
+    const Pad& p = kit.pads[size_t(pad)];
+    return p.autoKey && p.HasSound() && info && ParseKey(info->key, k) && ParseKey(kit.key, k);
+}
+
+Pad PadAsPlayed(const KitData& kit, int pad, const SoundInfo* info)
+{
+    Pad p = kit.pads[size_t(pad)];
+    if (p.sync != SyncMode::Stretch) p.shift = 0; // one that only Live stretches keeps its key, as on the site
+    p.sync = LiveSync(kit, pad, info);
+    if (!AutoKeyWorks(kit, pad, info)) return p;
+    MusicalKey from, to;
+    ParseKey(info->key, from);
+    ParseKey(kit.key, to);
+    p.tune = 0;
+    p.shift = 0;
+    const int semis = SemitonesToKey(from, to);
+    if (p.sync != SyncMode::Off && info->bpm > 0)
+    {
+        p.sync = SyncMode::Stretch;
+        p.shift = semis;
+    }
+    else
+        p.tune = float(semis);
+    return p;
+}
+
+std::string PadKey(const KitData& kit, int pad, const SoundInfo* info, double bpm)
+{
+    MusicalKey k;
+    if (!kit.pads[size_t(pad)].HasSound() || !info || !ParseKey(info->key, k)) return {};
+    const Pad p = PadAsPlayed(kit, pad, info);
+    double semis = double(p.tune);
+    if (info->bpm > 0 && p.sync == SyncMode::Stretch) semis += p.shift;
+    if (info->bpm > 0 && bpm > 0 && p.sync == SyncMode::Pitch) semis += 12 * std::log2(bpm / info->bpm);
+    const double whole = std::round(semis);
+    if (std::fabs(semis - whole) > 0.3) return {};
+    k.tonic = ((k.tonic + int(whole)) % 12 + 12) % 12;
+    return KeyName(k);
+}
+
+double LoopTempo(const std::string& title, const std::string& sampleType, double bpm, int64_t durationMs)
+{
+    if (sampleType != "loop" || bpm <= 0 || durationMs <= 0) return bpm;
+    std::string t = title;
+    for (char& c : t) c = char(std::tolower(static_cast<unsigned char>(c)));
+    const size_t at = t.find("bpm");
+    if (at == std::string::npos) return bpm;
+    size_t end = at;
+    while (end > 0 && t[end - 1] == ' ') --end;
+    size_t from = end;
+    while (from > 0 && (std::isdigit(static_cast<unsigned char>(t[from - 1])) || t[from - 1] == '.')) --from;
+    const double said = from < end ? std::atof(t.substr(from, end - from).c_str()) : 0;
+    if (said < kMinBpm || said > kMaxBpm || std::fabs(said - bpm) <= 1.5) return bpm;
+    const auto wholeBars = [&](double tempo) {
+        const double bars = double(durationMs) / 1000 * tempo / 240;
+        return bars > 0.9 && std::fabs(bars - std::round(bars)) < 0.02;
+    };
+    return wholeBars(said) && !wholeBars(bpm) ? said : bpm;
+}
+
+float SnapToBar(float at, double bar, float lo, float hi)
+{
+    if (bar <= 0) return at;
+    double best = -1;
+    const auto take = [&](double line) {
+        if (line < double(lo) - 1e-6 || line > double(hi) + 1e-6) return;
+        if (best < 0 || std::fabs(line - double(at)) < std::fabs(best - double(at))) best = line;
+    };
+    // a last line right beside the end is the end: files are seldom exact
+    for (int i = 0; i * bar < 1 - bar * 0.1; ++i) take(i * bar);
+    take(1);
+    return best < 0 ? at : float(best);
 }
 
 double LiveLoopBeats(double seconds, double bpm)
@@ -162,6 +273,7 @@ json KitToJson(const KitData& kit, bool forServer)
     j["volume"] = Round(std::clamp(double(kit.volume), 0.0, 1.0), 0.001);
     j["bpm"] = Round(std::clamp(kit.bpm, kMinBpm, kMaxBpm), 0.1);
     // left out as they are by default: kits without Live stay as they were
+    if (!kit.key.empty()) j["key"] = kit.key;
     if (kit.live) j["live"] = true;
     if (kit.liveStart != LiveStep::Bar1) j["live_start"] = LiveStepKey(kit.liveStart);
     if (!j.contains("seq")) j["seq"] = {{"length", 16}, {"swing", 50}, {"steps", json::object()}};
@@ -199,6 +311,7 @@ json KitToJson(const KitData& kit, bool forServer)
             o["delay_send"] = Round(std::clamp(p.delaySend, 0.0f, 1.0f), 0.001);
             o["reverb_send"] = Round(std::clamp(p.reverbSend, 0.0f, 1.0f), 0.001);
             if (p.liveStart != LiveStep::Auto) o["live_start"] = LiveStepKey(p.liveStart);
+            if (p.autoKey) o["auto_key"] = true;
             if (p.latch) o["latch"] = true;
             if (p.stop != StopPad::None && !p.HasSound()) o["stop"] = StopPadKey(p.stop);
             pads.push_back(std::move(o));
@@ -222,6 +335,11 @@ KitData KitFromJson(const json& j)
     k.volume = Num(j, "volume", 0.8f, 0, 1);
     k.bpm = Num(j, "bpm", 120, float(kMinBpm), float(kMaxBpm));
     if (const auto live = j.find("live"); live != j.end() && live->is_boolean()) k.live = live->get<bool>();
+    if (MusicalKey key; ParseKey(Str(j, "key"), key))
+    {
+        k.key = KeyName(key);
+        k.extra.erase("key");
+    }
     k.liveStart = LiveStepFrom(Str(j, "live_start"), LiveStep::Bar1);
     if (k.liveStart == LiveStep::Auto || k.liveStart == LiveStep::Off) k.liveStart = LiveStep::Bar1;
     const auto banks = j.find("banks");
@@ -262,6 +380,7 @@ KitData KitFromJson(const json& j)
             p.delaySend = Num(o, "delay_send", 0, 0, 1);
             p.reverbSend = Num(o, "reverb_send", 0, 0, 1);
             p.liveStart = LiveStepFrom(Str(o, "live_start"), LiveStep::Auto);
+            if (const auto on = o.find("auto_key"); on != o.end() && on->is_boolean()) p.autoKey = on->get<bool>();
             if (const auto latch = o.find("latch"); latch != o.end() && latch->is_boolean()) p.latch = latch->get<bool>();
             if (const std::string stop = Str(o, "stop"); !p.HasSound()) p.stop = stop == "all" ? StopPad::All : stop == "group" ? StopPad::Group : StopPad::None;
         }
@@ -370,6 +489,7 @@ SoundInfo SoundFromJson(const json& j)
     s.sampleType = Str(j, "sample_type");
     s.bpm = Num(j, "bpm", 0, 0, 1000);
     s.key = Str(j, "key");
+    s.bpm = LoopTempo(s.title, s.sampleType, s.bpm, s.durationMs); // one kept before this was checked
     if (auto it = j.find("duration_ms"); it != j.end() && it->is_number()) s.durationMs = it->get<int64_t>();
     if (auto it = j.find("size_bytes"); it != j.end() && it->is_number()) s.sizeBytes = it->get<int64_t>();
     if (auto o = j.find("orangator"); o != j.end() && o->is_object())

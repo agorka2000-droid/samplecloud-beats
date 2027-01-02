@@ -91,12 +91,13 @@ public:
         std::string q;
         std::string sampleType; ///< "", "one_shot", "loop"
         std::string instrument;
+        bool mixes = false; ///< with an instrument: loops of several instruments too, not it alone
         std::string character;
         std::string genre;
         int mine = 0; ///< 0 all sounds, 1 without the ones the user disliked, 2 only the user's favorites
         bool operator==(const SearchFilters& o) const
         {
-            return q == o.q && sampleType == o.sampleType && instrument == o.instrument && character == o.character && genre == o.genre &&
+            return q == o.q && sampleType == o.sampleType && instrument == o.instrument && mixes == o.mixes && character == o.character && genre == o.genre &&
                    mine == o.mine;
         }
         bool operator!=(const SearchFilters& o) const { return !(*this == o); }
@@ -342,6 +343,7 @@ private:
     void PollGenerations();
     bool LoadMarksNow(); ///< on a job thread
     void SearchFavorites(const SearchFilters& filters, bool more, const std::string& cursor);
+    static bool OtherInstrument(const std::string& own, const std::string& other);
 
     std::shared_ptr<samplecloud::Client> m_client;
     std::function<void()> m_requestMainThread;

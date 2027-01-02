@@ -222,6 +222,10 @@ int main(int argc, char** argv)
     Check(b.Kit().pads[62].latch && b.Kit().pads[63].stop == StopPad::Group && b.Kit().pads[63].choke == 2, "set_pads: a loop that plays on, a Stop pad");
     t.Refused("set_pads", {{"pads", {{{"pad", "D16"}, {"stop", "some"}}}}}, "stop");
     t.Call("set_pads", {{"pads", {{{"pad", "D15"}, {"mode", "oneshot"}, {"latch", false}}, {{"pad", "D16"}, {"stop", "none"}, {"choke", 0}}}}});
+    t.Call("edit_kit", {{"key", "f# minor"}});
+    Check(b.Kit().key == "F#m", "edit_kit: the key");
+    t.Refused("edit_kit", {{"key", "H"}}, "key");
+    t.Call("edit_kit", {{"key", ""}});
     t.Refused("edit_kit", {{"live_start", "3"}}, "live_start");
     t.Refused("set_pads", {{"pads", {{{"pad", "A1"}, {"live_start", "3"}}}}}, "live_start");
     t.Call("set_pads", {{"pads", {{{"pad", "A1"}, {"live_start", "auto"}}}}});

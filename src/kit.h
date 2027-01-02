@@ -101,6 +101,7 @@ struct Pad
     float delaySend = 0;
     float reverbSend = 0;
     LiveStep liveStart = LiveStep::Auto; ///< while the kit is Live
+    bool autoKey = false; ///< tuned to the kit's key instead of by `tune` and `shift`, when both keys are known
     bool latch = false; ///< mode Loop: a hit starts it and the next one stops it, no holding
     StopPad stop = StopPad::None; ///< only without a sound
 
@@ -116,6 +117,7 @@ struct KitData
 {
     float volume = 0.8f; ///< master level 0..1
     double bpm = 120;    ///< the kit's tempo
+    std::string key;     ///< the kit's key, "Em" or "F#"; empty = none
     /// Live: loops start, repeat and stop on the song's grid, or on each other's when it is not running.
     bool live = false;
     LiveStep liveStart = LiveStep::Bar1; ///< never Auto or Off
@@ -172,12 +174,39 @@ struct SoundInfo
 nlohmann::json SoundToJson(const SoundInfo& s);
 SoundInfo SoundFromJson(const nlohmann::json& j);
 
-/// Live: whether the pad repeats: its mode is Loop, or its sound is a loop (a file: one with a known tempo).
+/// Live: whether the pad repeats: its mode is Loop, or its sound is a loop (a file: one with a known
+/// tempo) that it plays whole. A piece cut out of a loop is a hit, unless the mode says Loop.
 bool IsLoopPad(const Pad& p, const SoundInfo* info);
 /// The step the pad waits for in this kit; Off: it plays at once.
 LiveStep LiveStepOf(const KitData& kit, int pad, const SoundInfo* info);
 /// How the pad's loop follows the tempo: as set, but one on the grid that is set not to is stretched.
 SyncMode LiveSync(const KitData& kit, int pad, const SoundInfo* info);
+/// A key as this plugin writes it ("Em", "F#", "Bb"): a tonic and major or minor.
+struct MusicalKey
+{
+    int tonic = 0; ///< 0 = C
+    bool minor = false;
+};
+/// Reads "Em", "F#", "Ebm", "A minor", "C maj".
+bool ParseKey(const std::string& text, MusicalKey& out);
+std::string KeyName(const MusicalKey& key);
+/// The fewest semitones (-5..6) that bring a sound into the key. A minor key and its relative major
+/// have the same notes, so Am fits C as it is.
+int SemitonesToKey(const MusicalKey& from, const MusicalKey& to);
+/// Whether Auto does something for this pad: it is on, and the sound's key and the kit's are known.
+bool AutoKeyWorks(const KitData& kit, int pad, const SoundInfo* info);
+/// The pad with what Live and the kit's key make of its sync and its tuning. A loop that follows the
+/// tempo is stretched then, so that the transposition leaves its length alone.
+Pad PadAsPlayed(const KitData& kit, int pad, const SoundInfo* info);
+/// The key the pad sounds in, tuning included; empty when unknown or between two keys.
+std::string PadKey(const KitData& kit, int pad, const SoundInfo* info, double bpm);
+/// A loop's tempo: the catalog's, but the one in its title when only that gives whole bars.
+double LoopTempo(const std::string& title, const std::string& sampleType, double bpm, int64_t durationMs);
+
+/// The bar line nearest to `at` within lo..hi, all fractions of the sound; its end counts as one.
+/// `bar` is the length of a bar. `at` itself when there is no line in between.
+float SnapToBar(float at, double bar, float lo, float hi);
+
 /// A loop's length on the grid: the nearest whole beat if it is about that long, else the nearest quarter of one.
 double LiveLoopBeats(double seconds, double bpm);
 

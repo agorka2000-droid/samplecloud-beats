@@ -108,6 +108,8 @@ private:
     /// Live, its step, and one bank or all four.
     void DrawLiveRow(float x, float y, float w);
     /// What a pad in Live does: over its body, and the beats left.
+    double PadBars(int pad);
+    void DrawProgress(int pad, float playhead, float x, float y, float w, float h, int most, uint32_t color);
     void DrawPadLive(int pad, float x, float y, float size, uint32_t color);
     /// A button with a menu of the steps; the one picked, or Count.
     LiveStep LiveStepButton(const char* id, LiveStep current, bool forPad, float x, float y, float w, float h);

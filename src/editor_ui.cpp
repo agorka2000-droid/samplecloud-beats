@@ -1,5 +1,6 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "editor_ui.h"
+#include "loop_render.h"
 
 #include "beats_plugin.h"
 #include "editor_platform.h"
@@ -1080,9 +1081,9 @@ void EditorUi::DrawTopBar(const CloudSession::View& v)
     // the right-hand group (visibility, save, share, kits, account, settings) takes this much
     const float rightW = PX(30 + 6 + 114 + 8 + 64 + 6 + 56 + 6 + 94 + 6 + 62 + 6 + 86);
     const float rightX = W - PX(14) - rightW;
-    const float bpmW = PX(92 + 5 + 50 + 5 + 46);
+    const float bpmW = PX(84 + 5 + 44 + 5 + 42 + 5 + 36);
     const float histW = PX(30 + 4 + 30 + 12); // undo and redo, before the tempo
-    const float titleW = std::clamp(rightX - PX(16) - bpmW - histW - x - PX(150), PX(120), PX(280));
+    const float titleW = std::clamp(rightX - PX(16) - bpmW - histW - x - PX(150), PX(96), PX(280));
     ImGui::SetCursorScreenPos(ImVec2(x, cy - PX(15)));
     ImGui::SetNextItemWidth(titleW);
     ImGui::PushFont(m_fontRegular);
@@ -1195,7 +1196,7 @@ void EditorUi::DrawBpmBox(float x, float y, float h)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGuiIO& io = ImGui::GetIO();
-    const float valueW = PX(92);
+    const float valueW = PX(84);
     // the LCD with the tempo
     GradRect(dl, ImVec2(x, y), ImVec2(x + valueW, y + h), kLcdTop, kLcdBottom, PX(5));
     dl->AddRect(ImVec2(x, y), ImVec2(x + valueW, y + h), Col(0x000000, 0.8f), PX(5));
@@ -1244,13 +1245,42 @@ void EditorUi::DrawBpmBox(float x, float y, float h)
     }
 
     float bx = x + valueW + PX(5);
+    {
+        const std::string& key = m_plugin.Kit().key;
+        if (Button("kitkey", key.empty() ? "Key" : key.c_str(), bx, y, PX(44), h, !key.empty())) ImGui::OpenPopup("kitkey_menu");
+        ImGui::SetItemTooltip("The kit's key. Pads on Auto are tuned to it: click TUNE under a pad's knob.");
+        ImGui::SetNextWindowPos(ImVec2(bx, y + h + PX(4)));
+        if (ImGui::BeginPopup("kitkey_menu"))
+        {
+            if (ImGui::Selectable("No key", key.empty())) m_plugin.SetKitKey("");
+            // each major key beside the minor one with the same notes
+            const ImVec2 cell(PX(64), 0);
+            for (int i = 0; i < 12; ++i)
+                for (const bool minor : {false, true})
+                {
+                    const std::string name = KeyName({(i + (minor ? 9 : 0)) % 12, minor});
+                    if (minor) ImGui::SameLine();
+                    if (ImGui::Selectable(name.c_str(), key == name, 0, cell)) m_plugin.SetKitKey(name);
+                }
+            ImGui::Separator();
+            if (ImGui::Selectable("Tune all pads to it", false, key.empty() ? ImGuiSelectableFlags_Disabled : 0))
+            {
+                const int n = m_plugin.TuneAllToKey();
+                m_message = n ? std::to_string(n) + (n == 1 ? " pad is" : " pads are") + " tuned to " + key + ". Drums and sounds of unknown key stay as they are."
+                              : std::string("No pad has a sound of known key.");
+                m_messageTime = ImGui::GetTime();
+            }
+            ImGui::EndPopup();
+        }
+        bx += PX(49);
+    }
     const bool hostKnown = m_plugin.HostBpm() > 0;
-    if (Button("host", "Host", bx, y, PX(50), h, m_plugin.FollowHost())) m_plugin.SetFollowHost(!m_plugin.FollowHost());
+    if (Button("host", "Host", bx, y, PX(42), h, m_plugin.FollowHost())) m_plugin.SetFollowHost(!m_plugin.FollowHost());
     ImGui::SetItemTooltip("%s", hostKnown ? (follow ? "Following the host's tempo. Click to use the kit's own tempo."
                                                     : "Click to follow the host's tempo.")
                                           : "Follow the host's tempo (the host sends none now: the kit's tempo is used).");
-    bx += PX(55);
-    if (Button("tap", "Tap", bx, y, PX(46), h)) Tap();
+    bx += PX(47);
+    if (Button("tap", "Tap", bx, y, PX(36), h)) Tap();
     ImGui::SetItemTooltip("Tap the tempo.");
 }
 
@@ -1519,6 +1549,42 @@ void EditorUi::DrawDeck(float x, float y, float w, float h)
     }
 }
 
+/// How many bars a pad plays, in 4/4 and at any tempo; 0 when its sound's tempo is not known.
+double EditorUi::PadBars(int pad)
+{
+    const Pad& p = m_plugin.Kit().pads[size_t(pad)];
+    const SoundInfo* s = p.HasSound() ? m_plugin.Info(p.assetId) : nullptr;
+    if (!s || s->bpm <= 0) return 0;
+    const AudioPtr sound = m_plugin.Sound(p.assetId);
+    if (!sound) return 0;
+    const double bars = std::fabs(double(p.end) - double(p.start)) * sound->Seconds() * FeltBpm(PadAsPlayed(m_plugin.Kit(), pad, s), s->bpm) / 240;
+    return bars > 0.9 && std::fabs(bars - std::round(bars)) < 0.05 ? std::round(bars) : bars; // files are seldom exact
+}
+
+/// Where a pad plays: a segment for each bar of what it plays (for 2, 4... bars when there are more
+/// than `most`), one line when its tempo is not known or it is shorter than a bar.
+void EditorUi::DrawProgress(int pad, float playhead, float x, float y, float w, float h, int most, uint32_t color)
+{
+    const Pad& p = m_plugin.Kit().pads[size_t(pad)];
+    const double from = std::min(p.start, p.end), part = std::fabs(double(p.end) - double(p.start));
+    const double bars = std::max(1.0, PadBars(pad));
+    double each = 1;
+    while (bars / each > most) each *= 2;
+    const double segments = bars / each;
+    const double at = part > 0 ? std::clamp((double(playhead) - from) / part, 0.0, 1.0) * segments : 0;
+    const int n = int(std::ceil(segments - 1e-6));
+    const float gap = PX(2), unit = (w - gap * float(n - 1)) / float(segments);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    for (int i = 0; i < n; ++i)
+    {
+        const double length = std::min(1.0, segments - i);
+        const float sx = x + float(i) * (unit + gap), sw = unit * float(length), done = float(std::clamp((at - i) / length, 0.0, 1.0));
+        dl->AddRectFilled(ImVec2(sx, y), ImVec2(sx + sw, y + h), Col(0x101214, 0.75f), h * 0.5f);
+        dl->AddRectFilled(ImVec2(sx, y), ImVec2(sx + sw, y + h), Col(0xffffff, 0.22f), h * 0.5f);
+        if (done > 0) dl->AddRectFilled(ImVec2(sx, y), ImVec2(sx + sw * done, y + h), Col(Mix(color, 0xffffff, 0.6f)), h * 0.5f);
+    }
+}
+
 void EditorUi::DrawPads(float x, float y, float w, float h)
 {
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) m_padDragFrom = -1;
@@ -1614,6 +1680,31 @@ void EditorUi::DrawLiveRow(float x, float y, float w)
         const LiveStep s = LiveStepButton("livestep", m_plugin.Kit().liveStart, false, x + PX(80), by, PX(84), h);
         if (s != LiveStep::Count) m_plugin.SetLiveStart(s);
         ImGui::SetItemTooltip("Loops start and stop on every: the kit's step. A pad can have its own (on the right).");
+
+        // the time all loops share: the bar, the beat, and a cell for each beat of the bar
+        const Engine& engine = m_plugin.GetEngine();
+        const float cx = x + PX(172), cw = std::min(PX(150), w - PX(112) - PX(8) - PX(172));
+        if (cw >= PX(60))
+        {
+            const int beats = std::clamp(int(std::lround(engine.LiveBarBeats())), 1, 12), now = inBar < 0 ? -1 : std::min(beats - 1, int(inBar));
+            Engrave(cx, y, cw >= PX(84) ? "BAR . BEAT" : "BAR");
+            GradRect(dl, ImVec2(cx, by), ImVec2(cx + cw, by + h), kLcdTop, kLcdBottom, PX(5));
+            dl->AddRect(ImVec2(cx, by), ImVec2(cx + cw, by + h), Col(0x000000, 0.8f), PX(5));
+            const std::string at = now < 0 ? std::string("-.-") : std::to_string(engine.LiveBar()) + "." + std::to_string(now + 1);
+            dl->AddText(m_fontRegular, m_fontRegular->FontSize, ImVec2(cx + PX(7), by + (h - m_fontRegular->FontSize) * 0.5f), Col(kLcdText, now < 0 ? 0.5f : 1.0f), at.c_str());
+            const float from = cx + PX(44), gap = PX(2), cell = (cx + cw - PX(7) - from - gap * float(beats - 1)) / float(beats);
+            for (int i = 0; i < beats && cell > 1; ++i)
+            {
+                const float bx = from + float(i) * (cell + gap);
+                const ImVec2 lo(bx, by + PX(9)), hi(bx + cell, by + h - PX(9));
+                dl->AddRectFilled(lo, hi, Col(kLcdText, 0.15f), PX(2));
+                const float part = i < now ? 1.0f : i == now ? inBar - float(now) : 0.0f;
+                if (part > 0) dl->AddRectFilled(lo, ImVec2(bx + cell * std::min(1.0f, part), hi.y), Col(i == 0 ? 0xffffff : kLcdText, i == now ? 1.0f : 0.6f), PX(2));
+            }
+            ImGui::SetCursorScreenPos(ImVec2(cx, by));
+            ImGui::InvisibleButton("##livetime", ImVec2(cw, h));
+            ImGui::SetItemTooltip("The bar and the beat all loops share: the song's while it runs, else counted from the first loop.");
+        }
     }
 
     const char* views[] = {"4 x 4", "8 x 8"};
@@ -1825,8 +1916,7 @@ void EditorUi::DrawPad(int pad, float x, float y, float size)
         if (playing && p.HasSound())
         {
             const float bw = size - PX(8);
-            dl->AddRectFilled(ImVec2(x + PX(4), y + size - PX(4)), ImVec2(x + PX(4) + bw, y + size - PX(2)), Col(0x000000, 0.4f));
-            dl->AddRectFilled(ImVec2(x + PX(4), y + size - PX(4)), ImVec2(x + PX(4) + bw * std::clamp(playhead, 0.0f, 1.0f), y + size - PX(2)), Col(ledColor, 0.9f));
+            DrawProgress(pad, playhead, x + PX(4), y + size - PX(5), bw, PX(3), 8, ledColor);
         }
         return;
     }
@@ -1884,9 +1974,7 @@ void EditorUi::DrawPad(int pad, float x, float y, float size)
     if (playing && p.HasSound())
     {
         const float bw = size - PX(18);
-        dl->AddRectFilled(ImVec2(x + PX(9), y + size - PX(5)), ImVec2(x + PX(9) + bw, y + size - PX(3)), Col(0x000000, 0.4f));
-        dl->AddRectFilled(ImVec2(x + PX(9), y + size - PX(5)), ImVec2(x + PX(9) + bw * std::clamp(playhead, 0.0f, 1.0f), y + size - PX(3)),
-                          Col(ledColor, 0.9f));
+        DrawProgress(pad, playhead, x + PX(9), y + size - PX(8), bw, PX(4), 16, ledColor);
     }
 }
 
@@ -2020,8 +2108,36 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
     PadKnob("##pan", "PAN", ix + kw, cy, kw, kd, p.pan, 0, PanToNorm, NormToPan, [](Pad& q, float v) { q.pan = v; },
             std::fabs(p.pan) < 0.005f ? std::string("C") : Fmt(p.pan < 0 ? "L%.0f" : "R%.0f", std::fabs(p.pan) * 100));
     // semitones (a turn of the wheel is one); Shift: tenths
-    PadKnob("##tune", "TUNE", ix + kw * 2, cy, kw, kd, p.tune, 0, TuneToNorm, NormToTune, [](Pad& q, float v) { q.tune = v; },
-            p.tune == std::round(p.tune) ? Fmt("%+.0f st", p.tune) : Fmt("%+.1f st", p.tune), 1.0f / 96.0f);
+    {
+        const SoundInfo* s = p.HasSound() ? m_plugin.Info(p.assetId) : nullptr;
+        const bool autoOn = AutoKeyWorks(m_plugin.Kit(), pad, s);
+        const std::string key = PadKey(m_plugin.Kit(), pad, s, m_plugin.EffectiveBpm());
+        const float tx = ix + kw * 2;
+        // the heading has the key the pad sounds in, and switches Auto; before the knob, which reaches down to it
+        MusicalKey known;
+        if (s && ParseKey(s->key, known))
+        {
+            ImGui::SetCursorScreenPos(ImVec2(tx, cy + kd + PX(1)));
+            if (ImGui::InvisibleButton("##autokey", ImVec2(kw, m_fontLabel->FontSize + PX(5))))
+            {
+                // without a key yet, the kit takes this pad's
+                if (!p.autoKey && m_plugin.Kit().key.empty()) m_plugin.SetKitKey(key.empty() ? s->key : key);
+                const bool on = !(p.autoKey && autoOn);
+                m_plugin.EditPad(pad, [on](Pad& q) { q.autoKey = on; }, true);
+            }
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), Col(0xffffff, 0.08f), PX(3));
+                ImGui::SetTooltip("%s", autoOn ? ("Auto: tuned to the kit's key, " + m_plugin.Kit().key + ". Click to tune it by hand.").c_str()
+                                               : ("The sound is in " + KeyName(known) + ". Click for Auto: tuned to the kit's key.").c_str());
+            }
+        }
+        const Pad played = autoOn ? PadAsPlayed(m_plugin.Kit(), pad, s) : p;
+        const float tune = autoOn ? played.tune + float(played.shift) : p.tune;
+        const std::string label = std::string(autoOn ? "AUTO" : "TUNE") + (key.empty() ? "" : " " + key);
+        PadKnob("##tune", label.c_str(), tx, cy, kw, kd, tune, 0, TuneToNorm, NormToTune, [](Pad& q, float v) { q.tune = v, q.autoKey = false; },
+                tune == std::round(tune) ? Fmt("%+.0f st", tune) : Fmt("%+.1f st", tune), 1.0f / 96.0f);
+    }
     PadKnob("##vel", "VELOCITY", ix + kw * 3, cy, kw, kd, p.velocity, 1, Same, Same, [](Pad& q, float v) { q.velocity = v; },
             Fmt("%.0f%%", p.velocity * 100));
     PadKnob("##dsend", "DELAY", ix + kw * 4, cy, kw, kd, p.delaySend, 0, Same, Same, [](Pad& q, float v) { q.delaySend = std::round(v * 100) / 100; },
@@ -2042,7 +2158,8 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
         std::string info;
         const SoundInfo* s = p.HasSound() ? m_plugin.Info(p.assetId) : nullptr;
         const double bpm = m_plugin.EffectiveBpm();
-        const SyncMode used = LiveSync(m_plugin.Kit(), pad, s); // in Live a loop that is off is stretched
+        const Pad played = PadAsPlayed(m_plugin.Kit(), pad, s);
+        const SyncMode used = played.sync; // in Live a loop that is off is stretched, and so is one on Auto
         if (!p.HasSound())
             info = "";
         else if (!s || s->bpm <= 0)
@@ -2053,10 +2170,10 @@ void EditorUi::DrawPanel(float x, float y, float w, float h)
         {
             info = Fmt("%.1f", s->bpm) + Fmt(" BPM -> %.1f BPM", bpm);
             info += used == SyncMode::Pitch ? Fmt(", %.2fx speed", bpm / s->bpm) : Fmt(", %.2fx length", s->bpm / (bpm * double(p.feel)));
-            if (p.sync == SyncMode::Stretch && p.shift) info += Fmt(", %+.0f st", double(p.shift)); // from the Loop Mixer
-            if (p.sync == SyncMode::Slice)
+            if (used == SyncMode::Stretch && played.shift) info += Fmt(", %+.0f st", double(played.shift)); // Auto, or from the Loop Mixer
+            if (used == SyncMode::Slice)
                 if (const int n = m_plugin.SliceCount(p.assetId); n > 0) info += ", " + std::to_string(n) + " slices";
-            if (used != p.sync) info += " (Live: stretched)";
+            if (used != p.sync) info += AutoKeyWorks(m_plugin.Kit(), pad, s) ? " (Auto: stretched)" : " (Live: stretched)";
         }
         TextClipped(m_fontSmall, ix, cy, iw, kDimColor, info);
     }
@@ -2166,6 +2283,13 @@ void EditorUi::DrawLcd(float x, float y, float w, float h)
         add(s->sampleType == "loop" ? "Loop" : s->sampleType == "one_shot" ? "One-shot" : "");
         if (s->bpm > 0) add(Fmt("%.0f BPM", s->bpm));
         add(s->key);
+        // of what is between the start and the end; a piece shorter than a bar in beats
+        if (const double bars = PadBars(m_plugin.SelectedPad()); bars > 0 && (s->sampleType == "loop" || p.IsLocalFile()))
+        {
+            const double n = bars > 0.9 ? bars : bars * 4;
+            const bool whole = std::fabs(n - std::round(n)) < 0.05;
+            add(Fmt(whole ? "%.0f" : "%.1f", n) + (bars > 0.9 ? " bar" : " beat") + (whole && std::lround(n) == 1 ? "" : "s"));
+        }
     }
     if (const AudioPtr a = m_plugin.Sound(p.assetId))
     {
@@ -2230,10 +2354,27 @@ void EditorUi::DrawWaveform(float x, float y, float w, float h)
         const bool in = px >= xs && px <= xe;
         dl->AddLine(ImVec2(px + 0.5f, mid - hi * amp), ImVec2(px + 0.5f, mid - lo * amp + 1), Col(wave, in ? 0.85f : 0.25f));
     }
+    // the bars of a sound of known tempo, faint until Alt makes the markers keep to them; a sound of
+    // one bar or less has its beats
+    double bar = 0;
+    if (const AudioPtr whole = m_plugin.Sound(p.assetId))
+        if (const SoundInfo* s = m_plugin.Info(p.assetId); s && s->bpm > 0 && whole->Seconds() > 0)
+        {
+            bar = 240 / (FeltBpm(PadAsPlayed(m_plugin.Kit(), pad, s), s->bpm) * whole->Seconds());
+            if (bar > 0.9) bar /= 4;
+            while (bar * ww < PX(5)) bar *= 2; // a long recording: every 2, 4... bars
+        }
+    const bool snaps = bar > 0 && ImGui::GetIO().KeyAlt;
+    if (bar > 0)
+        for (int i = 1; i * bar < 1 - bar * 0.1; ++i)
+        {
+            const float lx = std::round(a.x + ww * float(i * bar)) + 0.5f;
+            dl->AddLine(ImVec2(lx, a.y), ImVec2(lx, b.y), Col(0xffffff, snaps ? 0.5f : 0.16f));
+        }
     // markers: what a press grabs, as on the site: a marker near it (or outside the kept part, on its
     // side), else the whole kept part. Only how far the mouse goes after the press counts; markers
     // move at a quarter of the mouse (Shift: a sixteenth) so the close-up can be hit exactly, the
-    // whole part follows the mouse (Shift: a sixteenth).
+    // whole part follows the mouse (Shift: a sixteenth). Alt: they go to the bar line nearest the mouse.
     ImGuiIO& io = ImGui::GetIO();
     ImGui::SetCursorScreenPos(a);
     ImGui::InvisibleButton("##wave", ImVec2(ww, b.y - a.y));
@@ -2260,7 +2401,25 @@ void EditorUi::DrawWaveform(float x, float y, float w, float h)
         const float speed = io.KeyShift ? 1.0f / 16.0f : m_dragMarker == 2 ? 1.0f : 0.25f;
         m_dragF += (mx - m_dragX) / ww * speed;
         m_dragX = mx;
-        if (m_dragMarker == 2)
+        if (snaps && m_dragMarker == 2)
+        {
+            // the part keeps its length; m_dragF goes on with the mouse, between the lines too
+            const float len = p.end - p.start, s0 = std::clamp(SnapToBar(m_dragF, bar, 0, 1), 0.0f, 1.0f - len);
+            m_plugin.EditPad(pad, [s0, len](Pad& q) {
+                q.start = s0;
+                q.end = std::min(1.0f, s0 + len);
+            });
+        }
+        else if (snaps)
+        {
+            const bool first = m_dragMarker == 0;
+            const float f = SnapToBar((mx - a.x) / ww, bar, first ? 0.0f : p.start + gap, first ? p.end - gap : 1.0f);
+            if (io.MouseClickedPos[0].x != mx) // not by the press alone
+                m_plugin.EditPad(pad, [first, f](Pad& q) { (first ? q.start : q.end) = f; });
+            const Pad& now = m_plugin.Kit().pads[size_t(pad)];
+            m_dragF = first ? now.start : now.end;
+        }
+        else if (m_dragMarker == 2)
         {
             const float len = p.end - p.start;
             const float s0 = std::clamp(m_dragF, 0.0f, 1.0f - len);
@@ -2294,7 +2453,7 @@ void EditorUi::DrawWaveform(float x, float y, float w, float h)
     const int hoverGrab = ImGui::IsItemActive() ? m_dragMarker : ImGui::IsItemHovered() ? grabAt(mx) : -1;
     if (hoverGrab >= 0) ImGui::SetMouseCursor(hoverGrab == 2 ? ImGuiMouseCursor_ResizeAll : ImGuiMouseCursor_ResizeEW);
     if (m_dragMarker < 0)
-        ImGui::SetItemTooltip("Drag a marker to cut the sound, or the middle to move the whole part. Shift: finer.");
+        ImGui::SetItemTooltip("Drag a marker to cut the sound, or the middle to move the whole part. Shift: finer. Alt: bar by bar, when its tempo is known.");
     // the kept part, lit while it is grabbed
     if (hoverGrab == 2) dl->AddRectFilled(ImVec2(xs, a.y), ImVec2(xe, b.y), Col(0xffffff, ImGui::IsItemActive() ? 0.06f : 0.03f));
 
@@ -2659,28 +2818,88 @@ void EditorUi::DrawBrowser(const CloudSession::View& v, float x, float y, float 
         ImGui::SetCursorScreenPos(ImVec2(fx, cy));
         ImGui::SetNextItemWidth(fw);
         ImGui::PushFont(m_fontSmall);
-        if (ImGui::BeginCombo(id, label.c_str(), ImGuiComboFlags_HeightLarge))
+        if (ImGui::BeginCombo(id, label.c_str(), ImGuiComboFlags_HeightLargest))
         {
-            if (ImGui::Selectable(any, value.empty()))
-            {
-                value.clear();
+            auto pick = [&](const std::string& picked) {
+                value = picked;
                 m_filters.q = m_query;
                 m_plugin.Cloud().Search(m_filters, false);
-            }
-            for (size_t i = 0; i < terms.size(); ++i)
-            {
-                ImGui::PushID(int(i));
-                const auto& term = terms[i];
-                ImGui::Indent(float(term.depth) * PX(10) + 0.001f);
-                if (ImGui::Selectable(term.label.c_str(), term.value == value))
+            };
+            // Columns, as in Finder: a term with narrower ones filters by itself and shows them in the next
+            // column; one without closes the list, and so does a second click. What is open follows the value.
+            const int count = int(terms.size());
+            auto hasNarrower = [&](int i) { return i + 1 < count && terms[size_t(i) + 1].depth > terms[size_t(i)].depth; };
+            auto narrower = [&](int parent) { // the terms right under it, -1: the top ones
+                std::vector<int> rows;
+                const int depth = parent < 0 ? 0 : terms[size_t(parent)].depth + 1;
+                for (int i = parent + 1; i < count && terms[size_t(i)].depth >= depth; ++i)
+                    if (terms[size_t(i)].depth == depth) rows.push_back(i);
+                return rows;
+            };
+            std::vector<int> path; // the chosen term after those it is under
+            for (int i = 0; i < count && !value.empty(); ++i)
+                if (terms[size_t(i)].value == value)
                 {
-                    value = term.value;
-                    m_filters.q = m_query;
-                    m_plugin.Cloud().Search(m_filters, false);
+                    int depth = terms[size_t(i)].depth;
+                    path.push_back(i);
+                    for (int k = i - 1; k >= 0 && depth > 0; --k)
+                        if (terms[size_t(k)].depth < depth) depth = terms[size_t(k)].depth, path.insert(path.begin(), k);
+                    break;
                 }
-                ImGui::Unindent(float(term.depth) * PX(10) + 0.001f);
+            const float rowH = ImGui::GetTextLineHeightWithSpacing(), arrowW = PX(18);
+            size_t most = narrower(-1).size() + 1; // one height for all columns, so that the list stays in place
+            for (int i = 0; i < count; ++i)
+                if (hasNarrower(i)) most = std::max(most, narrower(i).size());
+            const float colH = rowH * float(std::min<size_t>(most, 18)) + PX(4);
+            const std::string before = value;
+            bool close = false;
+            for (size_t col = 0; col <= path.size(); ++col)
+            {
+                const int parent = col == 0 ? -1 : path[col - 1];
+                if (parent >= 0 && !hasNarrower(parent)) break;
+                const std::vector<int> rows = narrower(parent);
+                float w = col == 0 ? std::max(ImGui::CalcTextSize(any).x, fw - PX(40)) : 0;
+                for (const int i : rows) w = std::max(w, ImGui::CalcTextSize(terms[size_t(i)].label.c_str()).x);
+                w += arrowW + (float(rows.size()) * rowH > colH ? ImGui::GetStyle().ScrollbarSize : 0.0f) + PX(6);
+                if (col > 0)
+                {
+                    ImGui::SameLine(0, PX(13));
+                    const ImVec2 at = ImGui::GetCursorScreenPos();
+                    ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x - PX(7), at.y), ImVec2(at.x - PX(7), at.y + colH), Col(kPopupBorder));
+                }
+                ImGui::PushID(parent);
+                ImGui::BeginChild("##column", ImVec2(w, colH));
+                if (col == 0 && ImGui::Selectable(any, before.empty())) pick(""), close = true;
+                for (const int i : rows)
+                {
+                    const auto& term = terms[size_t(i)];
+                    const bool open = col < path.size() && path[col] == i;
+                    ImGui::PushID(i);
+                    if (ImGui::Selectable(term.label.c_str(), open))
+                    {
+                        close = !hasNarrower(i) || term.value == before;
+                        if (term.value != before) pick(term.value);
+                    }
+                    if (open && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
+                    if (hasNarrower(i))
+                    {
+                        const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+                        const float ax = hi.x - PX(9), ay = (lo.y + hi.y) * 0.5f, r = PX(3.5f);
+                        ImGui::GetWindowDrawList()->AddTriangleFilled(ImVec2(ax - r * 0.6f, ay - r), ImVec2(ax + r * 0.7f, ay), ImVec2(ax - r * 0.6f, ay + r), ImGui::GetColorU32(ImGuiCol_TextDisabled));
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndChild();
                 ImGui::PopID();
             }
+            // loops only: single sounds are hardly ever mixes
+            if (&value == &m_filters.instrument && m_filters.sampleType != "one_shot")
+            {
+                ImGui::Separator();
+                if (ImGui::Checkbox("Mixes with it too", &m_filters.mixes) && !value.empty()) pick(std::string(value));
+                ImGui::SetItemTooltip("Off: loops of this instrument alone. On: also full loops that have it in them.");
+            }
+            if (close) ImGui::CloseCurrentPopup();
             ImGui::EndCombo();
         }
         ImGui::PopFont();

@@ -26,7 +26,7 @@ OfflineResult RenderOffline(const OfflineJob& job, const std::atomic<bool>* canc
     std::map<std::string, AudioPtr> stretched;
     for (int i = 0; i < kPads; ++i)
     {
-        const Pad& p = job.kit.pads[size_t(i)];
+        const Pad& p = job.kit.pads[size_t(i)]; // as played (PadAsPlayed)
         prog->pads[size_t(i)] = p;
         const auto sound = job.sounds.find(p.assetId);
         if (!p.HasSound() || sound == job.sounds.end() || !sound->second) continue;
